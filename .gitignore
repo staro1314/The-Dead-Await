@@ -1,0 +1,17 @@
+node_modules
+dist
+.DS_Store
+*.log
+output/
+_assets_tmp/
+.playwright-cli/
+
+# Local review captures and editor state
+_dev/shots/
+_dev/*.png
+.workbuddy/
+.vscode/
+.idea/
+.env
+.env.*
+!.env.example

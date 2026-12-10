@@ -1,0 +1,166 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>长夜车队 · Long Night Caravan</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🚚</text></svg>" />
+  <link rel="stylesheet" href="/src/style.css" />
+</head>
+<body>
+  <canvas id="game-canvas"></canvas>
+  <div id="vignette"></div>
+  <div id="hurt"></div>
+  <div id="flash"></div>
+
+  <!-- ================= HUD ================= -->
+  <div id="hud" class="hidden">
+    <div id="vehicle-status" class="panel hidden"></div>
+    <!-- 左上：日期 / 阶段 / 资源 -->
+    <div class="tl">
+      <div class="day-row"><span id="day-label">第 1 天</span><span id="stage-label">城郊</span></div>
+      <div class="time-track"><div id="time-fill"></div></div>
+      <div class="phase-row"><span id="phase-label">白昼</span><span id="time-text">01:15</span></div>
+      <div class="caravan-bar">
+        <span class="lbl">车队</span>
+        <div class="bar"><div id="caravan-fill"></div></div>
+        <span id="caravan-text">600</span>
+      </div>
+      <div class="res-row">
+        <div class="res" title="废铁：建造与修理"><i class="ic scrap"></i><b id="res-scrap">60</b><span>废铁</span></div>
+        <div class="res" title="汽油：燃烧瓶 / 照明弹 / 行车"><i class="ic gas"></i><b id="res-gas">2</b><span>汽油</span></div>
+        <div class="res" title="零件：黎明时改装升级"><i class="ic parts"></i><b id="res-parts">0</b><span>零件</span></div>
+      </div>
+      <div id="res-notes"></div>
+      <div id="provisions" class="phase-row">口粮 10 · 饮水 10 · 每日按随行人数消耗</div>
+    </div>
+
+    <!-- 顶部罗盘 -->
+    <div id="compass"><div id="compass-inner"></div><div class="c-center"></div></div>
+
+    <!-- 右上：幸存者 -->
+    <div id="roster" class="panel"></div>
+
+    <!-- 底部中间：建造 -->
+    <div id="hotbar"></div>
+
+    <!-- 右下：生命 / 弹药 / 投掷 -->
+    <div class="br">
+      <div class="hp-row"><span class="lbl">生命</span><div class="bar hp"><div id="hp-fill"></div></div><b id="hp-text">100</b></div>
+      <div class="ammo-row"><b id="ammo">30</b><span id="mag">/ 30 · 备弹 120</span><span id="reload-lab">装填中</span></div>
+      <div class="throw-row">
+        <div class="key-cap">G</div><span>燃烧瓶</span><i class="dot gas"></i>
+        <div class="key-cap">F</div><span>照明弹</span><i class="dot gas"></i>
+      </div>
+    </div>
+
+    <!-- 左下：操作速查 -->
+    <div id="cheats" class="panel">
+      <div><b>WASD</b> 移动 <b>Shift</b> 疾跑</div>
+      <div><b>左键</b> 射击 <b>右键</b> 瞄准 <b>R</b> 装填</div>
+      <div><b>1-9</b> 选建筑 <b>左键</b> 放置 <b>同键</b> 取消</div>
+      <div><b>E</b> 互动/驾驶 <b>Shift+E</b> 修理 <b>Esc</b> 暂停</div>
+      <div><b>Tab</b> 迁徙/改装 <b>F6</b> 保存旅程</div>
+      <div><b>J</b> 潮痕档案 · 靠近其他队伍按 <b>E</b> 交涉</div>
+      <div><button id="farm-select" class="ghost">0 种植箱</button> <button id="collector-select" class="ghost">- 集水器</button></div>
+    </div>
+
+    <!-- 准星与提示 -->
+    <div id="crosshair"><i class="t"></i><i class="b"></i><i class="l"></i><i class="r"></i><i class="dot"></i></div>
+    <div id="hitmarker"><i></i><i></i><i></i><i></i></div>
+    <div id="dmg-pop"></div>
+    <div id="interact" class="hidden"><div class="key-cap">E</div><span id="interact-text"></span></div>
+    <div id="respawn" class="hidden"></div>
+    <div id="build-hint" class="hidden"></div>
+  </div>
+
+  <!-- 屏幕中央提示 -->
+  <div id="banner"></div>
+  <div id="banner-sub"></div>
+  <div id="alert"></div>
+  <div id="toast"></div>
+
+  <!-- ================= 开始 ================= -->
+  <div id="start-screen" class="overlay">
+    <div class="panel wide start-panel">
+      <div class="kicker">末日 · 迁徙 · 自由生存</div>
+      <h1>长夜车队</h1>
+      <p class="tagline">驾驶车队寻找生路，搜刮物资建立据点；留下坚守，或带着伙伴继续迁徙。</p>
+      <div class="loop">
+        <div class="loop-step"><div class="n">探索</div><h3>搜刮与迁徙</h3><p>跟着罗盘寻找物资与被困的人。靠近驾驶室按 E 上车，随时决定下一站。</p></div>
+        <div class="loop-step"><div class="n">黄昏</div><h3>自由布防</h3><p>在任意平地筑墙、布刺、架枪、点灯。尸群会绕路——用墙把它们逼进火力口袋。</p></div>
+        <div class="loop-step"><div class="n">长夜</div><h3>亲手迎战</h3><p>端起步枪与炮塔并肩作战。光照下的敌人更脆。小心掳掠者抓走你的人。</p></div>
+      </div>
+      <div class="start-grid">
+        <div class="keys">
+          <h4>操作</h4>
+          <div><b>WASD</b> 移动 · <b>Shift</b> 疾跑</div>
+          <div><b>鼠标</b> 视角 · <b>左键</b> 射击 · <b>右键</b> 瞄准 · <b>滚轮</b> 镜头远近</div>
+          <div><b>1-9</b> 选择建筑，<b>左键</b> 放置，再按同键取消</div>
+          <div><b>G</b> 燃烧瓶 · <b>F</b> 照明弹（各耗 1 汽油）</div>
+          <div><b>V</b> 切换视角 · <b>E</b> 互动 / 驾驶 · <b>Shift+E</b> 修理 · <b>R</b> 装填 / 加油</div>
+        </div>
+        <div class="tips">
+          <h4>生存要点</h4>
+          <div>光照下的敌人受伤 +50%，黑暗里只吃七成伤害——灯就是火力。</div>
+          <div>汽油既是投掷物，也是去下一站的路费。</div>
+          <div>每张地图地形不同，没有可以背下来的固定布阵。</div>
+        </div>
+      </div>
+      <div class="pick-head"><h4>选择你的幸存者</h4><span>四个人，四种过去；路上遇到的人会陆续加入车队</span></div>
+      <div id="char-pick"></div>
+      <div class="load"><div id="load-bar"></div></div>
+      <button id="start-btn" class="primary">新旅程</button>
+      <a href="/assets/monsters/CREDITS.md" target="_blank" rel="noopener" style="display:block;margin-top:10px;color:#a99e87;font-size:11px">怪物模型鸣谢：vinish.dev · CC BY 4.0 · 已调整配色、比例与动作融合</a>
+      <button id="continue-btn" class="primary hidden">继续旅程</button>
+      <div id="best" class="best"></div>
+    </div>
+  </div>
+
+  <!-- ================= 暂停 ================= -->
+  <div id="pause-screen" class="overlay hidden">
+    <div class="panel small">
+      <h2>已暂停</h2>
+      <button id="resume-btn" class="primary">继续</button>
+      <button id="quit-btn" class="ghost">放弃这趟旅程</button>
+    </div>
+  </div>
+
+  <!-- ================= 黎明：改装 + 选路 ================= -->
+  <div id="dawn-screen" class="overlay hidden">
+    <div class="panel wide dawn-panel">
+      <div class="dawn-head">
+        <div><div class="kicker">第 <span id="dawn-day">1</span> 天</div><h2 id="dawn-title">车队活过了这一夜</h2><button id="journey-close" class="hidden">返回驾驶 · Tab</button></div>
+        <div id="dawn-stats" class="dawn-stats"></div>
+      </div>
+      <div class="dawn-cols">
+        <section>
+          <h3>改装 <small>消耗零件</small></h3>
+          <div id="upgrade-cards" class="cards"></div>
+        </section>
+        <section>
+          <h3>下一站 <small>点选出发</small></h3>
+          <div id="route-cards" class="cards"></div>
+        </section>
+      </div>
+      <div id="dawn-lost" class="lost hidden"></div>
+    </div>
+  </div>
+
+  <!-- ================= 结束 ================= -->
+  <div id="over-screen" class="overlay hidden">
+    <div class="panel wide over-panel">
+      <div class="kicker">旅途终结</div>
+      <h2>车队在夜色中停了下来</h2>
+      <p id="over-desc" class="tagline"></p>
+      <div id="over-stats" class="dawn-stats"></div>
+      <div id="over-lost" class="lost hidden"></div>
+      <button id="restart-btn" class="primary">再出发</button>
+    </div>
+  </div>
+
+  <div id="storage-screen" class="overlay hidden"><div class="panel wide"><div class="kicker">据点仓储 · 容量 200</div><h2>留下物资，也留下退路</h2><div id="storage-content"></div><button id="storage-close" class="primary">返回</button></div></div>
+  <script type="module" src="/src/main.js"></script>
+  <div id="dossier-screen" class="overlay hidden"><div class="panel wide dossier-panel"><div class="kicker">旅途中的记录</div><h2 id="dossier-title">潮痕档案</h2><div id="dossier-content"></div><button id="dossier-close" class="primary">返回旅途 · J / Esc</button></div></div>
+</body>
+</html>

@@ -1,0 +1,152 @@
+[
+  {
+    "name": "zombie-walker",
+    "url": "https://vinish-models.pages.dev/zombies/zombie-walker.glb",
+    "source": "https://vinish.dev/free-3d-models/zombies",
+    "credit": "\"Zombie Walker\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 3792084,
+    "sha256": "caa8c17bb4a3188e46854304d935e64bb353b90a16732c01541b227f8601382e",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Run",
+      "Attack",
+      "Bite",
+      "Hit",
+      "Death",
+      "Scream"
+    ],
+    "joints": 66
+  },
+  {
+    "name": "zombie-brute",
+    "url": "https://vinish-models.pages.dev/zombies/zombie-brute.glb",
+    "source": "https://vinish.dev/free-3d-models/zombies",
+    "credit": "\"Zombie Brute\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 3170072,
+    "sha256": "f1a9603a94ec312c3dec20040072367740fd0eff9759871fc7bdfda0d285e85e",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Run",
+      "Attack",
+      "Bite",
+      "Hit",
+      "Death",
+      "Scream"
+    ],
+    "joints": 66
+  },
+  {
+    "name": "zombie-bloated",
+    "url": "https://vinish-models.pages.dev/zombies/zombie-bloated.glb",
+    "source": "https://vinish.dev/free-3d-models/zombies",
+    "credit": "\"Bloated Zombie\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 3435880,
+    "sha256": "97eb9f7d02547481e578e366f01da3536271f6df71ca515128fbd46d672f46bf",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Run",
+      "Attack",
+      "Bite",
+      "Hit",
+      "Death",
+      "Scream"
+    ],
+    "joints": 66
+  },
+  {
+    "name": "zombie-crawler",
+    "url": "https://vinish-models.pages.dev/zombies/zombie-crawler.glb",
+    "source": "https://vinish.dev/free-3d-models/zombies",
+    "credit": "\"Zombie Crawler\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 3450568,
+    "sha256": "d7a89118ca9e2be43805d1c2d210800ebcbe4516b96d5caf6e397d9112520723",
+    "clips": [
+      "Idle",
+      "Crawl",
+      "Attack",
+      "Bite",
+      "Hit",
+      "Death"
+    ],
+    "joints": 66
+  },
+  {
+    "name": "blind-stalker",
+    "url": "https://vinish-models.pages.dev/monsters/blind-stalker.glb",
+    "source": "https://vinish.dev/free-3d-models/monsters",
+    "credit": "\"Blind Stalker\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 2350428,
+    "sha256": "65d38bf162f7222370b35a7ed45d2b195e3faaf392c455f775b8e3d87938642e",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Run",
+      "Attack",
+      "Roar",
+      "Die"
+    ],
+    "joints": 43
+  },
+  {
+    "name": "deep-lurker",
+    "url": "https://vinish-models.pages.dev/monsters/deep-lurker.glb",
+    "source": "https://vinish.dev/free-3d-models/monsters",
+    "credit": "\"Deep Lurker\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 2710864,
+    "sha256": "c2dfd0f2f0545296e29b66d1b8cdae7b292793785a5a4a828d0c9dea9721383e",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Run",
+      "Attack",
+      "Roar",
+      "Die"
+    ],
+    "joints": 54
+  },
+  {
+    "name": "werewolf",
+    "url": "https://vinish-models.pages.dev/monsters/werewolf.glb",
+    "source": "https://vinish.dev/free-3d-models/monsters",
+    "credit": "\"Werewolf\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 6284100,
+    "sha256": "a9a862fc1ad7ab454a0b3f87f3215a234921b698d38dbced1c77c4ba0baa1afa",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Run",
+      "Attack",
+      "Roar",
+      "Die"
+    ],
+    "joints": 49
+  },
+  {
+    "name": "hellhound",
+    "url": "https://vinish-models.pages.dev/mythical-creatures/hellhound.glb",
+    "source": "https://vinish.dev/free-3d-models/mythical-creatures",
+    "credit": "\"Hellhound\" by vinish.dev (https://vinish.dev/free-3d-models/), CC BY 4.0",
+    "license": "CC-BY-4.0",
+    "bytes": 3076196,
+    "sha256": "628e66d6bbaaee1395535b68cadf10d93ffb155efe8bfb82c8f75366e2cb71e4",
+    "clips": [
+      "Idle",
+      "Walk",
+      "Trot",
+      "Run",
+      "Sit",
+      "Bark"
+    ],
+    "joints": 31
+  }
+]

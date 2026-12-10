@@ -1,0 +1,691 @@
+import { MONSTER_FORMS, habitatWeight } from "/src/monster-profiles.js";
+// One suite is shared by the visible in-app-browser runner and CLI adapters.
+export async function runRegression(app, onCheck = () => {}) {
+  const g = app.game,
+    checks = [];
+  const originalSave = localStorage.getItem("long-night-caravan-expedition-v1");
+  const check = (name, ok) => {
+    checks.push({ name, ok });
+    onCheck({ name, ok });
+    if (!ok) throw Error(name);
+  };
+  try {
+    g.startRun("lis");
+    check(
+      "continuous skinned human",
+      g.player.model.getObjectsByProperty("isSkinnedMesh", true).length === 1,
+    );
+    check(
+      "reference rifle loaded",
+      app.combat.weapon.info.tris > 40000 &&
+        app.combat.weapon.info.meshes === 13,
+    );
+    check(
+      "visual weapon cannot apply duplicate damage",
+      app.combat.weapon.debug.noFire === true,
+    );
+    const p = g.player;
+    p.ammo = 5;
+    p.reserve = 45;
+    g.reload();
+    for (let i = 0; i < 100; i++) p.update(0.02);
+    check("reload transfers finite reserve", p.ammo === 30 && p.reserve === 20);
+    p.ammo = 0;
+    p.reserve = 0;
+    g.reload();
+    check("cannot create ammunition", p.reload <= 0 && p.ammo === 0);
+    g.res.scrap = 200;
+    g.res.gas = 30;
+    let slot;
+    for (let j = 5; j < 55 && !slot; j++)
+      for (let i = 5; i < 55; i++) {
+        p.teleport(-60 + (i + 0.5) * 2, -60 + (j + 0.5) * 2);
+        if (!g.canBuild(i, j)) {
+          slot = [i, j];
+          break;
+        }
+      }
+    check("free placement available", !!slot);
+    g.selectBuild("stock");
+    g.ghostCell = slot;
+    const scrap = g.res.scrap;
+    g.tryPlace();
+    const box = g.buildings.find((b) => b.type === "stock");
+    check(
+      "construction charges real resources",
+      !!box && g.res.scrap === scrap - g.cost("stock"),
+    );
+    box.stock = { scrap: 23, gas: 4, parts: 2, ammo: 17 };
+    box.hp = 101;
+    const seed = g.world.seed,
+      oldVehicle = g.caravan;
+    const owned = new Set(
+        oldVehicle.getObjectsByProperty("isMesh", true).map((m) => m.geometry),
+      ),
+      disposed = new Set();
+    owned.forEach((geo) =>
+      geo.addEventListener("dispose", () => disposed.add(geo)),
+    );
+    g.loadStage("gas");
+    g.loadStage("outskirts");
+    const stored = g.buildings.find((b) => b.type === "stock");
+    check(
+      "base and remaining durability persist",
+      stored?.hp === 101 && stored.stock.ammo === 17 && g.world.seed === seed,
+    );
+    check(
+      "old vehicle geometry released",
+      disposed.size === owned.size && !oldVehicle.parent,
+    );
+    const cab = g.vehicle.cab();
+    g.player.teleport(cab.x + 2, cab.z);
+    check("boarding", g.vehicle.board() && g.driving);
+    const start = { ...g.vehicle.bodies[0] },
+      tank = g.vehicle.tank;
+    g.setKey("KeyW", true);
+    for (let i = 0; i < 90; i++) g.vehicle.update(0.016);
+    g.setKey("KeyW", false);
+    check(
+      "actual driving consumes fuel",
+      Math.hypot(
+        g.vehicle.bodies[0].x - start.x,
+        g.vehicle.bodies[0].z - start.z,
+      ) > 1 && g.vehicle.tank < tank,
+    );
+    check(
+      "independent trailer hulls",
+      g.world.vehicleBodies.length === 3 &&
+        g.caravan.userData.vehicles.length === 3,
+    );
+    g.setKey("Space", true);
+    for (let i = 0; i < 90; i++) g.vehicle.update(0.016);
+    g.setKey("Space", false);
+    check("braking and disembark", g.vehicle.exit() && !g.driving);
+    const cab2 = g.vehicle.cab();
+    g.player.teleport(cab2.x + 2, cab2.z);
+    g.vehicle.board();
+    g.phase = "night";
+    g.timeLeft = 64;
+    const gas = g.res.gas;
+    check(
+      "night escape",
+      g.travel("gas", true) &&
+        g.driving &&
+        g.phase === "night" &&
+        g.timeLeft === 64 &&
+        g.res.gas === gas - 2,
+    );
+    check(
+      "return to permanent base",
+      g.travel("outskirts", true) &&
+        g.buildings.some((b) => b.stock?.scrap === 23),
+    );
+    g.player.reserve = 41;
+    g.player.hp = 73;
+    check(
+      "save and resume",
+      g.saveRun() &&
+        g.resumeRun() &&
+        g.driving &&
+        g.player.reserve === 41 &&
+        g.player.hp === 73 &&
+        g.stageType === "outskirts",
+    );
+    for (const type of [
+      "valley",
+      "hospital",
+      "forest",
+      "harbor",
+      "coast",
+      "river",
+      "gas",
+      "outskirts",
+    ]) {
+      g.loadStage(type);
+      check(
+        "region vegetation " + type,
+        g.world.vegetationStats.trees > 0 &&
+          g.world.vegetationStats.grassTufts > 0,
+      );
+      check(
+        "finite region geometry " + type,
+        g.world.group
+          .getObjectsByProperty("isMesh", true)
+          .every((m) =>
+            m.geometry.attributes.position.array.every(Number.isFinite),
+          ),
+      );
+      if (["harbor", "coast", "river"].includes(type)) {
+        const W = g.world;
+        check(
+          "water excludes navigation " + type,
+          W.isWater(36, 0) && !W.isClear(36, 0) && g.vehicle.blocked(36, 0, 0),
+        );
+        check(
+          "land pickups " + type,
+          g.pickups.every((p) => !W.isWater(p.x, p.z)),
+        );
+        check(
+          "reference vessel " + type,
+          !!W.group.getObjectByName("boat") ||
+            W.waterfrontStats.referenceVessels > 0,
+        );
+        if (type === "harbor")
+          check(
+            "actual reference containers",
+            W.waterfrontStats.containers === 25 &&
+              !!W.group.getObjectByName("ship"),
+          );
+        if (type === "river") {
+          const v = g.vehicle;
+          v.bodies.forEach((b, i) =>
+            Object.assign(b, {
+              x: 9 - i * 6.3,
+              z: -25,
+              y: W.height(9 - i * 6.3, -25),
+              yaw: -Math.PI / 2,
+            }),
+          );
+          v.applyTransforms();
+          g.driving = true;
+          v.tank = 60;
+          g.setKey("KeyW", true);
+          for (let frame = 0; frame < 600 && v.bodies[0].x < 52; frame++)
+            v.update(0.016);
+          g.setKey("KeyW", false);
+          check(
+            "convoy crosses river bridge",
+            v.bodies[0].x > 51 && v.bodies[2].x > 36,
+          );
+          g.driving = false;
+        }
+      }
+      check(
+        "actor registry " + type,
+        app.rigCount() ===
+          1 +
+            g.survivors.list.length +
+            g.rescues.length +
+            g.enemies.list.length,
+      );
+      check(
+        "no invalid vehicle vertices " + type,
+        g.caravan
+          .getObjectsByProperty("isMesh", true)
+          .every((m) =>
+            m.geometry.attributes.position.array.every(Number.isFinite),
+          ),
+      );
+    }
+    g.loadStage("outskirts");
+    const trader = g.enemies.list.find((e) => e.factionId && e.neutral),
+      party = g.factions.state[trader.factionId];
+    const ammoTotal = g.player.reserve + party.stock.ammo,
+      scrapTotal = g.res.scrap + party.stock.scrap;
+    g.factions.act(trader, "trade");
+    check(
+      "trade conserves ammunition and scrap",
+      g.player.reserve + party.stock.ammo === ammoTotal &&
+        g.res.scrap + party.stock.scrap === scrapTotal,
+    );
+    const stockBefore = party.stock.ammo;
+    g.factions.act(trader, "gift");
+    const afterGift = party.stock.ammo;
+    g.factions.act(trader, "gift");
+    check(
+      "gift is finite and cannot repeat",
+      afterGift === stockBefore - 12 && party.stock.ammo === afterGift,
+    );
+    const foodTotal = g.res.food + party.stock.food;
+    g.factions.act(trader, "food");
+    check(
+      "provision trade conserves food",
+      g.res.food + party.stock.food === foodTotal,
+    );
+    g.damageEnemy(trader, 1, "hit");
+    check(
+      "attacking a neutral group provokes it",
+      !trader.neutral && party.rep === -50,
+    );
+    g.loadStage("harbor");
+    const raider = g.enemies.list.find((e) => e.type === "raider"),
+      raidStock = g.factions.state[raider.factionId].stock;
+    g.factions.provoke(raider.factionId);
+    raider.mesh.position.set(
+      g.vehicle.bodies[0].x + 2.1,
+      g.vehicle.bodies[0].y,
+      g.vehicle.bodies[0].z,
+    );
+    raider.atkT = 0;
+    const raidTotal = g.res.scrap + raidStock.scrap;
+    g.factions.updateActor(raider, 0.1);
+    check(
+      "raiders physically steal finite resources and flee",
+      raider.stolen === 6 &&
+        !!raider.flee &&
+        g.res.scrap + raidStock.scrap === raidTotal,
+    );
+    const dropCount = g.pickups.length;
+    g.damageEnemy(raider, 100000, "hit");
+    check(
+      "stolen cargo can be recovered after killing raider",
+      g.pickups
+        .slice(dropCount)
+        .some((p) => p.type === "scrap" && p.amount === 6),
+    );
+    g.loadStage("forest");
+    g.phase = "day";
+    g.enemies.clear();
+    g.player.teleport(0, 0);
+    const creature = g.enemies.spawn("skitter", 20, 0, true),
+      initialHP = creature.maxHp;
+    for (let n = 0; n < 2; n++) {
+      const corpse = g.enemies.spawn("walker", 20.2, 0);
+      g.enemies.kill(corpse, true);
+      g.ecology.update(creature, 1.7);
+    }
+    check(
+      "corpse feeding causes actual evolution",
+      creature.tier === 1 &&
+        creature.maxHp > initialHP &&
+        creature.mesh.getObjectsByProperty("isSkinnedMesh", true).length > 0 &&
+        creature.rig.motionNames.includes("Run"),
+    );
+    g.ecology.evolve(creature);
+    g.time += 1.3;
+    check(
+      "mature host changes skeleton anatomy and attacks",
+      creature.rig.assetName === "werewolf" &&
+        creature.rig.motionNames.includes("Attack") &&
+        creature.hitBox[2] > 2,
+    );
+    g.phase = "night";
+    g.ecology.noise(23, 0, 30);
+    g.ecology.update(creature, 0.01);
+    check(
+      "mutants investigate gun or engine noise",
+      creature.mode === "hunt" && !creature.roam,
+    );
+    const colony = g.enemies.spawn("bloom", 23, 0);
+    creature.hp = creature.maxHp - 10;
+    const injured = creature.hp;
+    g.ecology.update(colony, 2);
+    g.time += 0.9;
+    g.ecology.update(colony, 0.01);
+    check("spore colony heals nearby mutants", creature.hp > injured);
+    const colonyHP = colony.hp;
+    g.damageEnemy(colony, 10, "fire");
+    check("spore colony is vulnerable to fire", colonyHP - colony.hp === 25);
+    check(
+      "ecology and diplomacy save",
+      g.saveRun() &&
+        g.resumeRun() &&
+        g.enemies.list.some(
+          (e) =>
+            e.type === "skitter" &&
+            e.tier === 2 &&
+            e.rig.assetName === "werewolf",
+        ) &&
+        g.factions.state[trader.factionId].rep === -50 &&
+        g.chronicle.entries.some((e) => e.id === "observed-evolution"),
+    );
+    g.enemies.clear();
+    g.driving = false;
+    g.player.dead = false;
+    g.player.hp = 100;
+    const huntSpot = g.world.findSpot(20, 30, 5),
+      hunter = g.enemies.spawn("runner", huntSpot.x, huntSpot.z, true);
+    hunter.atkT = 0;
+    g.player.teleport(huntSpot.x + 1.35, huntSpot.z);
+    g.enemies.update(0.01);
+    check(
+      "long limb attack has a real windup",
+      !!hunter.pendingStrike && g.player.hp === 100,
+    );
+    g.player.teleport(huntSpot.x + 10, huntSpot.z);
+    g.time += 0.4;
+    g.enemies.update(0.01);
+    check(
+      "dodging leaves the strike outside its hit range",
+      g.player.hp === 100 && !hunter.pendingStrike,
+    );
+    g.player.teleport(hunter.mesh.position.x + 1.35, hunter.mesh.position.z);
+    hunter.atkT = 0;
+    hunter.rig.until = 0;
+    g.enemies.update(0.01);
+    g.time += 0.4;
+    g.enemies.update(0.01);
+    check(
+      "strike damages only during its committed hit window",
+      g.player.hp < 100,
+    );
+    g.enemies.clear();
+    g.player.hp = 100;
+    const beast = g.enemies.spawn("skitter", huntSpot.x, huntSpot.z, true);
+    beast.atkT = 0;
+    beast.rig.until = 0;
+    g.player.teleport(huntSpot.x + 1.2, huntSpot.z);
+    g.enemies.update(0.01);
+    check(
+      "quadruped bite uses its own clip and windup",
+      beast.rig.current === "Bite" &&
+        !!beast.pendingStrike &&
+        g.player.hp === 100,
+    );
+    g.player.teleport(huntSpot.x + 10, huntSpot.z);
+    g.time += 0.3;
+    g.enemies.update(0.01);
+    check(
+      "quadruped bite can be dodged",
+      g.player.hp === 100 && !beast.pendingStrike,
+    );
+    beast.atkT = 0;
+    beast.rig.until = 0;
+    g.player.teleport(beast.mesh.position.x + 1.2, beast.mesh.position.z);
+    g.enemies.update(0.01);
+    g.time += 0.3;
+    g.enemies.update(0.01);
+    check(
+      "quadruped bite applies a single delayed hit",
+      g.player.hp < 100 && g.player.hp > 80 && !beast.pendingStrike,
+    );
+    beast.rig.death();
+    for (let n = 0; n < 22; n++) beast.rig.update(0.05);
+    const settled = beast.rig.model.position.y;
+    beast.rig.update(0.2);
+    check(
+      "quadruped death settles and caches its support",
+      beast.rig.current === "Death" &&
+        Number.isFinite(settled) &&
+        beast.rig.deathSupport === settled &&
+        beast.rig.model.position.y === settled,
+    );
+    // End-to-end monster checks exercise the live game objects, not duplicates.
+    const step = (seconds) => {
+      for (let t = 0; t < seconds; t += 0.02) {
+        g.time += 0.02;
+        g.enemies.update(0.02);
+        for (const enemy of g.enemies.list) enemy.rig.update(0.02);
+      }
+    };
+    for (const form of MONSTER_FORMS) {
+      await new Promise(requestAnimationFrame);
+      g.enemies.clear();
+      g.player.hp = 100;
+      g.player.dead = false;
+      g.phase = "night";
+      const spot = g.world.findSpot(24, 35, 5),
+        e = g.enemies.spawn(form.type, spot.x, spot.z, true, form.tier || 0);
+      e.moltingUntil = 0;
+      check(
+        form.id + " complete action vocabulary",
+        e.rig.motionNames.includes("Hit") &&
+          ["Roar", "Scream", "Bark"].some((n) =>
+            e.rig.motionNames.includes(n),
+          ) &&
+          ["Death", "Die"].some((n) => e.rig.motionNames.includes(n)),
+      );
+      g.player.teleport(spot.x + 1.3, spot.z);
+      check(
+        form.id + " collider follows current anatomy",
+        Math.abs(
+          e.rig.bodyRadius - form.radius * (1 + (form.tier || 0) * 0.065),
+        ) < 0.001,
+      );
+      if (form.type === "skitter")
+        check(
+          form.id + " authored leap available",
+          e.rig.motionNames.includes("Leap"),
+        );
+      if (form.type === "snatcher")
+        check(
+          "crawler authored grab available",
+          e.rig.motionNames.includes("Grab"),
+        );
+      const h = e.mesh.position.y;
+      e.rig.setEvolution(form.tier || 0);
+      e.rig.update(0.01);
+      check(
+        form.id + " remount retains elevation",
+        Math.abs(e.mesh.position.y - h) < 0.001 &&
+          Number.isFinite(e.rig.model.position.y),
+      );
+      if (!["bomber", "bloom"].includes(form.id)) {
+        e.atkT = 0;
+        e.rig.until = 0;
+        e.mesh.rotation.y = Math.PI / 2;
+        g.enemies.commitStrike(e, "player", g.player, 10);
+        const hp = g.player.hp;
+        g.enemies.resolveStrike({ ...e, pendingStrike: null });
+        check(
+          form.id + " attack starts without instant damage",
+          g.player.hp === hp && !!e.pendingStrike,
+        );
+        g.player.teleport(spot.x + 8, spot.z);
+        step(form.hitAt + 0.05);
+        check(
+          form.id + " attack can be dodged",
+          g.player.hp === hp && !e.pendingStrike,
+        );
+        g.player.teleport(e.mesh.position.x + 1.3, e.mesh.position.z);
+        e.mesh.rotation.y = Math.PI / 2;
+        e.rig.until = 0;
+        e.atkT = 10;
+        g.enemies.commitStrike(e, "player", g.player, 10);
+        step(form.hitAt + 0.05);
+        check(
+          form.id + " committed attack damages once",
+          g.player.hp === hp - 10,
+        );
+        const after = g.player.hp;
+        step(0.12);
+        check(form.id + " no duplicate strike", g.player.hp === after);
+        e.rig.until = 0;
+        g.enemies.commitStrike(e, "player", g.player, 10);
+        e.rig.once("z_hit");
+        step(form.hitAt + 0.05);
+        check(
+          form.id + " hit reaction cancels pending strike",
+          g.player.hp === after,
+        );
+      }
+      if (form.id === "bomber") {
+        const hp = g.player.hp;
+        g.enemies.armBurst(e);
+        check(
+          "bomber visible charge precedes explosion",
+          g.player.hp === hp && !e.dead && e.burstAt > g.time,
+        );
+        g.player.teleport(spot.x + 10, spot.z);
+        step(0.9);
+        check(
+          "bomber explosion is delayed and escapable",
+          e.dead && g.player.hp === hp,
+        );
+      }
+      if (form.id === "bloom") {
+        e.pulse = 0;
+        e.sporeAt = null;
+        const hp = g.player.hp;
+        g.ecology.update(e, 0.01);
+        check(
+          "host spore emission has windup",
+          e.sporeAt > g.time && g.player.hp === hp,
+        );
+        g.player.teleport(spot.x + 10, spot.z);
+        g.time += 0.85;
+        g.ecology.update(e, 0.01);
+        check(
+          "host spore pulse is escapable",
+          g.player.hp === hp && e.sporeAt == null,
+        );
+      }
+      g.player.teleport(0, 0);
+      e.hp = e.maxHp;
+      e.hpT = 0;
+      e.moltingUntil = 0;
+      const restingPhase =
+        form.activity === "night"
+          ? "day"
+          : form.activity === "day"
+            ? "night"
+            : "day";
+      g.phase = restingPhase;
+      g.ecology.noises = [];
+      g.ecology.update(e, 0.01);
+      if (["night", "day"].includes(form.activity))
+        check(form.id + " inactive phase rests", e.resting === true);
+      check(
+        form.id + " habitat has documented distribution",
+        Object.keys(form.habitat).length > 0,
+      );
+    }
+    const person = g.survivors.list.find((s) => s.state !== "lost");
+    if (person) {
+      person.rig.pose("drag");
+      person.rig.update(0.05);
+      check(
+        "dragged survivor uses grounded prone pose",
+        person.rig.avatar.rotation.x === 1.45,
+      );
+      g.survivors.drop(person, g.player.pos);
+      check(
+        "released survivor returns upright",
+        person.rig.avatar.rotation.x === 0 && !person.rig.poseName,
+      );
+    }
+    g.phase = "night";
+    g.enemies.clear();
+    g.player.teleport(0, 0);
+    const crowdSpot = g.world.findSpot(25, 35, 6),
+      large = g.enemies.spawn("brute", crowdSpot.x, crowdSpot.z),
+      small = g.enemies.spawn("walker", crowdSpot.x, crowdSpot.z);
+    g.enemies.moveBody(large, 0, 0);
+    check(
+      "coincident monsters separate by body width",
+      large.mesh.position.distanceTo(small.mesh.position) >=
+        large.rig.bodyRadius + small.rig.bodyRadius - 0.01,
+    );
+    const collider = { x: crowdSpot.x, z: crowdSpot.z, r: 1 };
+    g.world.colliders.push(collider);
+    large.mesh.position.set(
+      crowdSpot.x - 3,
+      g.world.height(crowdSpot.x - 3, crowdSpot.z),
+      crowdSpot.z,
+    );
+    g.enemies.kill(small, true);
+    let safe = true;
+    for (let i = 0; i < 50; i++) {
+      g.enemies.moveBody(large, 0.12, 0);
+      safe &&=
+        Math.hypot(
+          large.mesh.position.x - collider.x,
+          large.mesh.position.z - collider.z,
+        ) >=
+        collider.r + large.rig.bodyRadius - 0.01;
+    }
+    check("fast body stays outside obstacle on every substep", safe);
+    g.world.colliders.pop();
+    g.enemies.clear();
+    const cameraSpot = g.world.findSpot(22, 35, 5);
+    g.player.teleport(cameraSpot.x, cameraSpot.z);
+    g.player.yaw = 0;
+    g.player.pitch = 0;
+    g.player.setView(false);
+    const occluder = g.enemies.spawn("brute", cameraSpot.x, cameraSpot.z - 1.5);
+    check(
+      "camera detects dynamic monster body",
+      g.cameraBlocked(
+        occluder.mesh.position.clone().add({ x: 0, y: 1.2, z: 0 }),
+      ),
+    );
+    g.player.snapCamera();
+    check(
+      "camera sweep stops before back-attacking monster",
+      g.camera.position.z > occluder.mesh.position.z,
+    );
+
+    const previousStage = g.stageType;
+    for (const region of [
+      "forest",
+      "river",
+      "hospital",
+      "harbor",
+      "valley",
+      "gas",
+      "coast",
+      "outskirts",
+    ]) {
+      g.stageType = region;
+      let valid = true;
+      for (let n = 0; n < 30; n++)
+        valid &&=
+          habitatWeight(g.ecology.pickResident("day"), region, "day") > 0;
+      check("daytime species belong to habitat " + region, valid);
+    }
+    g.stageType = previousStage;
+    g.loadStage("outskirts");
+    let alive = g.enemies.list.find((e) => !e.dead && e.factionId);
+    const farm = g.place("farm", 24, 30),
+      collector = g.place("collector", 25, 30);
+    g.produceBaseSupplies();
+    check(
+      "fixed bases can grow food with real water consumption",
+      farm.stock.food === 3 && collector.stock.water === 3,
+    );
+    g.player.teleport(farm.x, farm.z);
+    g.interactCd = 0;
+    const harvestFood = g.res.food;
+    g.interact();
+    check(
+      "harvest transfers rather than duplicates provisions",
+      g.res.food === harvestFood + 3 && farm.stock.food === 0,
+    );
+    const preSaveWater = collector.stock.water;
+    check(
+      "production inventories persist",
+      g.saveRun() &&
+        g.resumeRun() &&
+        g.buildings.find((b) => b.type === "collector").stock.water ===
+          preSaveWater,
+    );
+    alive = g.enemies.list.find((e) => !e.dead && e.factionId);
+    const foodAfterHarvest = g.res.food;
+    const free = g.fx.lights.free.length,
+      mesh = g.caravan.clone();
+    g.scene.add(mesh);
+    g.flares.push({ mesh, light: g.fx.lights.acquire() });
+    g.fires.push({ light: g.fx.lights.acquire() });
+    g.onDawn();
+    check("dawn preserves other living survivor groups", !alive.dead);
+    check("crew actually consumes provisions", g.res.food < foodAfterHarvest);
+    check(
+      "dawn releases ground effects without forcing a menu",
+      !mesh.parent && g.fx.lights.free.length === free && g.phase === "day",
+    );
+    for (let day = 1; day <= 5; day++) {
+      g.day = day;
+      g.startNight();
+      for (let i = 0; i < 2400 && g.phase === "night"; i++) {
+        g.caravanHp = g.caravanMax;
+        g.player.hp = g.player.maxHp;
+        g.update(0.05);
+        if (i % 600 === 0) await new Promise(requestAnimationFrame);
+      }
+      check(
+        "free daily rollover " + day,
+        g.phase === "day" && g.day === day + 1,
+      );
+    }
+    g.paused = true;
+    return {
+      checks,
+      rigs: app.rigCount(),
+      triangles: app.combat.weapon.info.tris,
+    };
+  } finally {
+    if (originalSave == null)
+      localStorage.removeItem("long-night-caravan-expedition-v1");
+    else localStorage.setItem("long-night-caravan-expedition-v1", originalSave);
+  }
+}

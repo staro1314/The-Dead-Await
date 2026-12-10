@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+  <meta charset="utf-8" /><title>怪物实战验证</title
+  ><style>
+    body {
+      margin: 0;
+      background: #202728;
+      color: #e5e0d4;
+      font: 14px system-ui;
+    }
+    header {
+      padding: 12px;
+      display: flex;
+      gap: 14px;
+      align-items: center;
+    }
+    button,
+    a {
+      padding: 10px;
+      background: #4d5544;
+      color: #fff;
+      border: 1px solid #aaa;
+      text-decoration: none;
+    }
+    iframe {
+      width: 70vw;
+      height: 82vh;
+      border: 0;
+    }
+    main {
+      display: flex;
+    }
+    #results {
+      width: 28vw;
+      max-height: 82vh;
+      overflow: auto;
+      white-space: pre-wrap;
+      font: 12px monospace;
+    }
+    #status {
+      color: #d8ce92;
+    }
+  </style>
+  <header>
+    <b>怪物实战 / 既有功能回归</b><button id="run" disabled>运行完整验证</button
+    ><span id="status">加载实际游戏…</span
+    ><a href="monster-review.html">动作检视</a>
+  </header>
+  <div
+    style="padding: 0 12px 10px; display: flex; gap: 8px; align-items: center"
+  >
+    <label
+      >实战形态
+      <select id="encounter"></select
+    ></label>
+    <button id="stage">进入该形态实战</button>
+    <span>在左侧画面 WASD 移动、左键射击，实际伤害与碰撞生效</span>
+  </div>
+  <main>
+    <iframe src="/" id="game" title="实际游戏场景"></iframe>
+    <pre id="results"></pre>
+  </main>
+  <script type="module">
+    import { MONSTER_FORMS } from "/src/monster-profiles.js";
+    import { runRegression } from "/tools/regression.js";
+    const frame = document.getElementById("game"),
+      button = document.getElementById("run"),
+      status = document.getElementById("status"),
+      results = document.getElementById("results");
+    // Earlier playable fixtures used the normal ten-second autosave. Retain an
+    // exact backup before repairing their impossible day-one timer.
+    const saveKey = "long-night-caravan-expedition-v1";
+    try {
+      const previous = localStorage.getItem(saveKey),
+        saved = JSON.parse(previous || "null");
+      if (saved?.day === 1 && saved.timeLeft > 600) {
+        localStorage.setItem(saveKey + "-before-fixture-repair", previous);
+        saved.timeLeft =
+          saved.phase === "night" ? 90 : saved.phase === "day" ? 75 : 12;
+        localStorage.setItem(saveKey, JSON.stringify(saved));
+        const note = document.createElement("p");
+        note.style.cssText = "padding:0 12px;color:#d4bd83";
+        note.textContent =
+          "已备份并修正早期实战检视自动保存的异常时长。实战检视现不写入存档；备份保留在本地。";
+        document.querySelector("header").after(note);
+      }
+    } catch (error) {
+      console.warn("检视存档检查：", error.message);
+    }
+    const encounter = document.getElementById("encounter");
+    for (const form of MONSTER_FORMS)
+      encounter.add(new Option(form.name, form.id));
+    document.getElementById("stage").onclick = () => {
+      const app = frame.contentWindow.__lnc;
+      if (!app?.combat) return;
+      // A playable inspection is disposable, never an autosaved new journey.
+      app.game.saveRun = () => false;
+      button.disabled = true;
+
+      if (!app.playing)
+        frame.contentDocument.getElementById("start-btn").click();
+      const form = MONSTER_FORMS.find((f) => f.id === encounter.value),
+        g = app.game;
+      const region = Object.keys(form.habitat)[0];
+      g.loadStage(region);
+      g.enemies.clear();
+      g.phase = form.activity === "day" ? "day" : "night";
+      g.timeLeft = g.phaseDur = 10000;
+      g.spawnT = 10000;
+      g.surges = [true, true];
+      g.snatched = true;
+      g.player.hp = g.player.maxHp;
+      g.player.dead = false;
+      g.player.rig.reset();
+      g.paused = false;
+      let spot = null;
+      for (let n = 0; n < 80; n++) {
+        const candidate = g.world.findSpot(18, 28, 0);
+        if (
+          candidate &&
+          [0, 3.5, 7].every((d) =>
+            g.world.isClear(candidate.x, candidate.z + d, 2),
+          )
+        ) {
+          spot = candidate;
+          break;
+        }
+      }
+      spot ||= g.world.findSpot(18, 28, 2);
+
+      g.player.teleport(spot.x, spot.z);
+      g.player.yaw = 0;
+      g.player.pitch = 0;
+      g.player.snapCamera();
+      const point = g.resolveCollisions(spot.x, spot.z + 7, form.radius);
+      const actor = g.enemies.spawn(
+        form.type,
+        point.x,
+        point.z,
+        true,
+        form.tier || 0,
+      );
+      actor.home = { x: point.x, z: point.z };
+      actor.mesh.rotation.y = Math.PI;
+      status.textContent = form.name + " / " + region + " / " + g.phase;
+      results.textContent =
+        form.note + "\n\n这是实际游戏对象：可以走近、闪避、射击和观察碰撞。";
+    };
+    const ready = setInterval(() => {
+      if (frame.contentWindow.__lnc?.combat) {
+        clearInterval(ready);
+        button.disabled = false;
+        status.textContent = "已加载真实游戏，可运行验证；测试后恢复原存档";
+      }
+    }, 200);
+    button.onclick = async () => {
+      button.disabled = true;
+      document.getElementById("stage").disabled = true;
+      results.textContent = "";
+      status.textContent = "验证中…";
+      await new Promise(requestAnimationFrame);
+      try {
+        const result = await runRegression(frame.contentWindow.__lnc, (c) => {
+          results.textContent += (c.ok ? "✓ " : "✗ ") + c.name + "\n";
+        });
+        status.textContent = result.checks.length + " 项全部通过";
+      } catch (error) {
+        status.textContent = "未通过：" + error.message;
+        results.textContent += "\n" + error.stack;
+      } finally {
+        button.disabled = false;
+        document.getElementById("stage").disabled = false;
+      }
+    };
+  </script>
+</html>

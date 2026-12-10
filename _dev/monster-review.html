@@ -1,0 +1,127 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width,initial-scale=1" />
+    <link rel="icon" href="data:," />
+    <title>长肢潜猎者 · 怪物检视</title>
+    <style>
+      * {
+        box-sizing: border-box;
+      }
+      body {
+        margin: 0;
+        overflow: hidden;
+        background: #252a2b;
+        color: #e3ded3;
+        font:
+          14px/1.7 system-ui,
+          sans-serif;
+      }
+      canvas {
+        display: block;
+      }
+      header {
+        position: fixed;
+        left: 28px;
+        top: 22px;
+        pointer-events: none;
+      }
+      small {
+        color: #b5a982;
+        letter-spacing: 2px;
+      }
+      h1 {
+        margin: 3px 0;
+        font-size: 26px;
+        font-weight: 500;
+      }
+      p {
+        margin: 0;
+        color: #aab0ac;
+      }
+      nav {
+        position: fixed;
+        bottom: 26px;
+        left: 50%;
+        transform: translateX(-50%);
+        display: flex;
+        gap: 8px;
+        flex-wrap: wrap;
+        justify-content: center;
+        width: max-content;
+        max-width: 95vw;
+      }
+      button,
+      select,
+      a {
+        background: #282e2ee8;
+        border: 1px solid #66695b;
+        color: #e3ded3;
+        padding: 9px 17px;
+        text-decoration: none;
+        cursor: pointer;
+        font: inherit;
+      }
+      button.active,
+      button:hover {
+        background: #55533e;
+        border-color: #c8b67e;
+      }
+      aside {
+        position: fixed;
+        right: 26px;
+        top: 26px;
+        text-align: right;
+        color: #aab0ac;
+        font-size: 12px;
+      }
+      #loading {
+        position: fixed;
+        inset: 45% 0;
+        text-align: center;
+        font-size: 18px;
+      }
+      footer {
+        position: fixed;
+        left: 28px;
+        bottom: 20px;
+        font-size: 11px;
+        color: #aab0ac;
+      }
+      footer a {
+        padding: 0;
+        border: 0;
+        background: none;
+        color: #aab0ac;
+      }
+    </style>
+  </head>
+  <body>
+    <header>
+      <small>01 / 追猎型</small>
+      <h1>长肢潜猎者</h1>
+      <p>拖动旋转 · 滚轮近看 · 下方切换动作</p>
+    </header>
+    <aside>
+      使用游戏中的同一套模型、材质和动画<br /><label
+        ><input id="slope" type="checkbox" /> 斜坡脚部检视</label
+      ><br /><select id="species" aria-label="怪物种类"></select
+      ><br /><a href="/" style="display: inline-block; margin-top: 12px"
+        >返回游戏</a
+      >
+    </aside>
+    <div id="loading">加载模型与原生骨骼动作…</div>
+    <nav id="actions"></nav>
+    <footer>
+      模型
+      <a
+        href="https://vinish.dev/free-3d-models/monsters"
+        target="_blank"
+        rel="noopener"
+        >Blind Stalker / vinish.dev · CC BY 4.0</a
+      ><br />已调整比例、材质、动作融合与地形贴脚
+    </footer>
+    <script type="module" src="./monster-review.js"></script>
+  </body>
+</html>
