@@ -1,3 +1,4 @@
+import { renderRegionMap, renderCrafting } from "./environment-panel.js";
 import { STAGE_TYPES } from './world.js';
 
 // Commands belong to game state, so keyboard and visible buttons use one path.
@@ -47,11 +48,14 @@ export function renderExpeditionBrief(game, host) {
   const need=Math.max(1,Math.ceil(people/2));
   const summary=document.createElement('p');summary.textContent=`随行 ${people} 人 · 每日口粮/饮水各需 ${need} · 现有口粮 ${game.res.food} / 饮水 ${game.res.water} · 当前油箱 ${game.vehicle.tank.toFixed(1)} L`;
   panel.append(summary);
+  renderRegionMap(game,panel);
   const actions=document.createElement('div');actions.className='crew-actions';
   for(const [command,label] of [['follow','T 跟随集合'],['hold','原地警戒'],['board','向车辆集合'],['resupply','分配随身备弹']]) {
     const button=document.createElement('button');button.textContent=label;button.onclick=()=>{commandCrew(game,command);renderExpeditionBrief(game,host);};actions.append(button);
   }
   panel.append(actions);
+  renderCrafting(game,panel);
+  const report=document.createElement('p');report.textContent=game.survival.state.lastReport;panel.append(report);
   const list=document.createElement('p');list.textContent=game.survivors.list.filter(s=>s.state!=='lost').map(s=>`${s.def.name}：生命 ${Math.ceil(s.hp)} · 弹药 ${s.ammo}+${s.reserve} · ${s.state==='down'?'等待救援':s.state==='driver'?'驾驶跟车':s.state==='wagon'?'已乘车':s.region===game.stageType?'本区待命':'留守其他据点'}`).join(' / ');panel.append(list);
   const advice=document.createElement('p');advice.textContent='选择目的地后不会瞬移：集合、上车，沿导航驶出本区。按空格制动；油箱不足时停车按 R 加油。留在其他区域的人不会自动传送到车上。';panel.append(advice);
 }

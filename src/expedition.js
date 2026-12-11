@@ -5,6 +5,8 @@ export function captureRegion(g) {
   if (!g.world || !g.regions) return;
   g.regions[g.stageType] = {
     systemsVersion: 2,
+    lastSimulatedDay: g.day,
+    environment: g.worldUse?.state || {},
     seed: g.world.seed,
     buildings: g.buildings.map((b) => ({
       type: b.type,
@@ -75,6 +77,7 @@ export function saveRun(g) {
     caravanMax: g.caravanMax,
     nightMul: g.nightMul,
     stats: g.stats,
+    survival: g.survival.state,
     factions: g.factions.state,
     chronicle: g.chronicle.data(),
     tank: g.vehicle.tank,

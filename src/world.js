@@ -1,3 +1,4 @@
+import { registerUseSite } from "./environment-use.js";
 import * as THREE from "three";
 import {
   G,
@@ -130,7 +131,8 @@ export class World {
     scene.add(this.group);
     this.solid = new Uint8Array(GN * GN); // 0 可通行 / 1 陡坡 / 2 静态障碍
     this.colliders = []; // {x,z,r} 圆形碰撞体（玩家/拾取判定）
-    this.lootSpots = []; // 推荐放置高价值物资的位置
+    this.lootSpots = [];
+    this.useSites = []; // 推荐放置高价值物资的位置
     this._merged = [];
     this._materials = [];
     this.roadA = this.rng.range(0, Math.PI * 2);
@@ -416,7 +418,7 @@ export class World {
       if (s > 1.4) this.blockCircle(x, z, s * 0.7);
     }
     if (rocks.length) {
-      this.addMerged(rocks, rockM, false);
+      this.addMerged(rocks, rockM, false, "rock");
       rocks.forEach((p) => p.geo.dispose());
     }
 
@@ -469,9 +471,9 @@ export class World {
       else
         debrisW.push({ geo: G("box", 0.4, 0.2, 0.2), x, y: y + 0.1, z, ry: a });
     }
-    if (debrisW.length) this.addMerged(debrisW, woodD, false);
-    if (debrisR.length) this.addMerged(debrisR, rustD);
-    if (debrisB.length) this.addMerged(debrisB, rubber, false);
+    if (debrisW.length) this.addMerged(debrisW, woodD, false, "wood");
+    if (debrisR.length) this.addMerged(debrisR, rustD, true, "metal");
+    if (debrisB.length) this.addMerged(debrisB, rubber, false, "rubber");
 
     // —— 路灯 ——
     const lamps = [];
@@ -510,7 +512,7 @@ export class World {
       this.colliders.push({ x, z, r: 0.18 });
     }
     if (lamps.length)
-      this.addMerged(lamps, M(0x33383a, { rough: 0.6, metal: 0.6 }));
+      this.addMerged(lamps, M(0x33383a, { rough: 0.6, metal: 0.6 }), true, "lamp");
 
     // —— 废弃汽车 ——
     const wrecks = rng.int(3, 6);
@@ -520,8 +522,10 @@ export class World {
       if (this.isBridge?.(p.x, p.z) || this.roadClearance?.(p.x, p.z)) continue;
       placed++;
       take(p.x, p.z, 2.2);
-      this.group.add(this.makeWreck(p.x, p.z, rng.range(0, 6.28), rng));
-      this.colliders.push({ x: p.x, z: p.z, r: 1.7 });
+      const wreck = this.makeWreck(p.x, p.z, rng.range(0, 6.28), rng);
+      this.group.add(wreck);
+      const site = registerUseSite(this,"wreck",p.x,p.z,{remove:()=>{wreck.visible=false;}});
+      this.colliders.push({ x: p.x, z: p.z, r: 1.7, useId:site.id });
       this.blockCircle(p.x, p.z, 1.2);
       this.lootSpots.push({ x: p.x + 2.3, z: p.z + 1.5, kind: "wreck" });
     }
@@ -531,12 +535,32 @@ export class World {
     this.buildGrass();
   }
 
-  addMerged(parts, material, shadow = true) {
+  addMerged(parts, material, shadow = true, useKind = null) {
     const m = new THREE.Mesh(mergeParts(parts), material);
     m.castShadow = shadow;
     m.receiveShadow = true;
     this._merged.push(m.geometry);
     this.group.add(m);
+    if (useKind) {
+      let offset=0;
+      for (const part of parts) {
+        const count=part.geo.index?.count || part.geo.attributes.position.count;
+        const start=offset;offset+=count;
+        let x=part.x,z=part.z;
+        if (useKind === "lamp") {
+          const post=this.colliders.find(c=>c.r===.18 && Math.hypot(c.x-x,c.z-z)<2);
+          if (post) {x=post.x;z=post.z;}
+        }
+        const positions=m.geometry.attributes.position;
+        const original=positions.array.slice(start*3,(start+count)*3);
+        const site=registerUseSite(this,useKind,x,z,{
+          remove:()=>{for(let v=start;v<start+count;v++)positions.setXYZ(v,x,this.height(x,z),z);positions.needsUpdate=true;},
+          move:(dx,dz)=>{for(let v=0;v<count;v++)positions.setXYZ(start+v,original[v*3]+dx,original[v*3+1]+this.height(part.x+dx,part.z+dz)-this.height(part.x,part.z),original[v*3+2]+dz);positions.needsUpdate=true;m.geometry.computeBoundingSphere();},
+        });
+        for (const collider of this.colliders)
+          if (Math.hypot(collider.x-x,collider.z-z)<.1 && !collider.useId) collider.useId=site.id;
+      }
+    }
     return m;
   }
 

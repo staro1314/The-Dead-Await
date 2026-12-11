@@ -1,3 +1,5 @@
+import { RESOURCE_NAMES } from "./survival-system.js";
+import { createEnvironmentPanel } from "./environment-panel.js";
 import { commandCrew, navigation, renderExpeditionBrief } from "./expedition-controls.js";
 import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
@@ -155,6 +157,7 @@ let dossierOpen = false,
   dossierActor = null;
 const ui = {
   showJournal: () => openDossier(),
+  showWorldUse: site => openEnvironment(site),
   showEncounter: (actor) => openDossier(actor),
   toast: (m) => toast(m),
   banner: (m, k = "") => banner(m, k),
@@ -230,6 +233,7 @@ GLYPH.stock = "▣";
 GLYPH.bench = "⚒";
 GLYPH.bed = "▱";
 const RES_NAME = {
+  ...RESOURCE_NAMES,
   scrap: "废铁",
   gas: "汽油",
   parts: "零件",
@@ -412,6 +416,12 @@ const E = {};
 let rosterSig = "";
 function updateHUD() {
   const h = game.hud();
+  let progress=document.getElementById("work-progress");
+  if(!progress){progress=document.createElement("div");progress.id="work-progress";document.getElementById("hud").append(progress);}
+  const work=game.worldUse?.job;
+  const condition=game.survival.state;
+  progress.textContent=work?`作业中 ${Math.ceil(work.left)} 秒 · 移动取消`:`体力 ${Math.round(condition.stamina)} · 疲劳 ${Math.round(condition.fatigue)} · X 环境利用与制作`;
+
   let guidance = document.getElementById("navigation-guidance");
   if (!guidance) {
     guidance = document.createElement("div");
@@ -694,6 +704,17 @@ function dist2(a, b) {
   return Math.hypot(a.x - b.pos.x, a.z - b.pos.z);
 }
 
+let environmentScreen = null;
+function closeEnvironment() {
+  environmentScreen?.remove(); environmentScreen=null;
+  releaseControls(); paused=false;game.paused=false;lock();
+}
+function openEnvironment(site = game.worldUse.inspect()) {
+  if(environmentScreen || game.driving) return;
+  releaseControls();paused=true;game.paused=true;unlock();
+  environmentScreen=createEnvironmentPanel(game,site,closeEnvironment);
+  document.body.append(environmentScreen);
+}
 // ============ 面板 ============
 function openDawn(d) {
   releaseControls();
@@ -790,10 +811,10 @@ function openStorage(building) {
   building.stock ||= { scrap: 0, gas: 0, parts: 0 };
   const content = $("storage-content");
   const carried = (key) =>
-    key === "ammo" ? game.player.reserve : game.res[key];
+    key === "ammo" ? game.player.reserve : (game.res[key] || 0);
   const addCarried = (key, n) => {
     if (key === "ammo") game.player.reserve += n;
-    else game.res[key] += n;
+    else game.res[key] = (game.res[key] || 0) + n;
   };
   content.innerHTML = Object.entries(RES_NAME)
     .map(
@@ -1129,6 +1150,8 @@ document.addEventListener("visibilitychange", () => {
 });
 document.addEventListener("keydown", (e) => {
   if (!playing) return;
+  if(environmentScreen) {if(["Escape","KeyX","KeyP"].includes(e.code))closeEnvironment();return;}
+  if(e.code==="KeyX"&&!paused&&!e.repeat){openEnvironment();return;}
   if (["Space", "KeyW", "KeyA", "KeyS", "KeyD"].includes(e.code))
     e.preventDefault();
   if ((e.code === "Escape" || e.code === "KeyP") && storageOpen) {

@@ -103,7 +103,8 @@ export class Player {
     if (g.key("KeyS")) mz -= 1;
     if (g.key("KeyD")) mx += 1;
     if (g.key("KeyA")) mx -= 1;
-    const sprint = g.key("ShiftLeft") || g.key("ShiftRight");
+    const condition=g.survival?.state;
+    const sprint = (g.key("ShiftLeft") || g.key("ShiftRight")) && !condition?.exhausted;
     this.crouching = g.key("KeyC");
     this.model.scale.copy(this.standingScale);
     if (this.crouching) this.model.scale.y *= 0.78;
@@ -168,7 +169,8 @@ export class Player {
     );
 
     // —— 恢复 ——
-    if (this.time - this.lastHit > 6 && this.hp < this.maxHp)
+    if (this.time - this.lastHit > 6 && this.hp < this.maxHp &&
+        !(g.survival?.state.hungerDays || g.survival?.state.thirstDays))
       this.hp = Math.min(
         this.maxHp,
         this.hp + (g.survivors.has("medic") ? 5 : 2.4) * dt,

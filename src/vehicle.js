@@ -1,3 +1,4 @@
+import { advanceVehicleRoute } from "./vehicle-navigation.js";
 import * as THREE from "three";
 import { clamp, lerp, wrapPI } from "./util.js";
 import { MAP_R } from "./world.js";
@@ -153,7 +154,7 @@ export class Vehicle {
     const g = this.game,
       selected = this.nearVehicle();
     if (g.player.dead || !selected) return false;
-    if (this.escort === selected) this.releaseEscort();
+    if (selected.driver) this.releaseEscort(selected);
     this.active = selected;
     this.speed = selected.speed;
     this.tank = selected.tank;
@@ -175,7 +176,7 @@ export class Vehicle {
     for (const s of g.survivors.list)
       if (
         (!s.region || s.region === g.stageType || s.region === "convoy") &&
-        !["lost", "snatched", "down"].includes(s.state) &&
+        !["lost", "snatched", "down", "driver"].includes(s.state) &&
         Math.hypot(s.mesh.position.x - b.x, s.mesh.position.z - b.z) < 26
       ) {
         s.state = "wagon";
@@ -187,7 +188,11 @@ export class Vehicle {
     const escort = this.fleet.find(
       (v) => v !== selected && v !== this.primary,
     );
-    if (escort && boarded.length) this.assignEscort(escort, boarded[0]);
+    if (escort && !escort.driver && boarded.length) this.assignEscort(escort, boarded[0]);
+    let driverIndex = 1;
+    for (const other of this.fleet)
+      if (other !== selected && other !== this.primary && other !== escort && !other.driver && boarded[driverIndex])
+        this.assignEscort(other, boarded[driverIndex++]);
     this.refreshBodies();
     g.toast(
       `${selected.label} · WASD 驾驶 · 空格刹车 · E 下车 · R 加油 · K 停放/召回队友车`,
@@ -267,7 +272,7 @@ export class Vehicle {
 
   assignEscort(vehicle, survivor) {
     if (!vehicle || !survivor || vehicle === this.active) return false;
-    if (this.escort && this.escort !== vehicle) this.releaseEscort();
+    if (vehicle.driver && vehicle.driver !== survivor) this.releaseEscort(vehicle);
     vehicle.driver = survivor;
     survivor.driverVehicle = vehicle.id;
     survivor.state = "driver";
@@ -277,9 +282,9 @@ export class Vehicle {
     return true;
   }
 
-  releaseEscort() {
+  releaseEscort(vehicle = this.escort) {
     const g = this.game,
-      v = this.escort,
+      v = vehicle,
       s = v?.driver;
     if (!v || !s) {
       this.escort = null;
@@ -298,34 +303,42 @@ export class Vehicle {
     );
     v.driver = null;
     v.speed = 0;
-    this.escort = null;
-    this.followMode = false;
+    this.escort = this.fleet.find(other=>other.driver) || null;
+    this.followMode = this.followMode && !!this.escort;
+  }
+
+  placeEscortAtEntry(vehicle) {
+    const lead=this.active.bodies[0],b=vehicle.bodies[0];
+    const side=vehicle.id==="rescue-van"?1:-1;
+    for(const behind of [23,26,29])for(const lane of [3.2,5.2,7.2]) {
+      const x=lead.x+Math.sin(lead.yaw)*behind+Math.cos(lead.yaw)*side*lane;
+      const z=lead.z+Math.cos(lead.yaw)*behind-Math.sin(lead.yaw)*side*lane;
+      if(Math.hypot(x,z)>58||this.blocked(x,z,lead.yaw,vehicle.length,vehicle.width,vehicle))continue;
+      b.x=x;b.z=z;b.yaw=lead.yaw;b.y=this.game.world.height(x,z);
+      vehicle.navigation=null;vehicle.speed=0;this.applyTransforms(vehicle);return true;
+    }
+    this.game.ui.alert(`${vehicle.label} 正在入区集结点等待可用车道`);
+    return false;
   }
 
   toggleEscort() {
     const g = this.game;
     if (this.followMode) {
-      this.releaseEscort();
+      for (const vehicle of this.fleet.filter(v => v.driver)) this.releaseEscort(vehicle);
       g.toast("队友车辆已停放，司机下车跟队");
       return false;
     }
-    const vehicle = this.fleet.find(
-      (v) => v !== this.active && v !== this.primary,
-    );
-    const driver = g.survivors.list.find(
-      (s) =>
-        ["wagon", "camp", "follow", "return"].includes(s.state) &&
-        [g.stageType, "convoy"].includes(s.region) &&
-        s.state !== "lost" &&
-        !s.driverVehicle,
-    );
-    if (!vehicle || !driver || !this.assignEscort(vehicle, driver)) {
-      g.toast("附近没有空闲车辆或能驾驶的队友");
-      return false;
+    let assigned=0;
+    for(const vehicle of this.fleet) {
+      if(vehicle===this.active||vehicle===this.primary||vehicle.driver)continue;
+      const driver=g.survivors.list.find(s=>['wagon','camp','follow','return'].includes(s.state)&&
+        [g.stageType,'convoy'].includes(s.region)&&!s.driverVehicle&&
+        (s.region==='convoy'||Math.hypot(s.mesh.position.x-vehicle.bodies[0].x,s.mesh.position.z-vehicle.bodies[0].z)<30));
+      if(driver&&this.assignEscort(vehicle,driver))assigned++;
     }
-    this.followMode = true;
-    g.toast(`${driver.def.name} 驾驶${vehicle.label}跟随车队`);
-    return true;
+    this.followMode=assigned>0;
+    g.toast(assigned?`${assigned} 辆队友车辆开始跟随车队`:'附近没有空闲车辆或能驾驶的队友');
+    return this.followMode;
   }
 
   refuel() {
@@ -352,6 +365,7 @@ export class Vehicle {
     const g = this.game,
       W = g.world,
       own = new Set(vehicle?.bodies || []);
+    const nearbyColliders = W.colliders.filter(c => Math.hypot(c.x-x,c.z-z)<halfLength+halfWidth+c.r+1);
     for (const lx of [-halfWidth, 0, halfWidth])
       for (const lz of [-halfLength, 0, halfLength - 0.3]) {
         const wx = x + Math.cos(yaw) * lx + Math.sin(yaw) * lz,
@@ -362,7 +376,7 @@ export class Vehicle {
           Math.abs(W.height(wx, wz + 1) - W.height(wx, wz)) > 0.85
         )
           { this.blockReason = "坡度过陡"; return true; }
-        for (const c of W.colliders)
+        for (const c of nearbyColliders)
           if (Math.hypot(wx - c.x, wz - c.z) < c.r + 0.35) {
             this.blockReason = "静态障碍挡路";
             return true;
@@ -427,7 +441,7 @@ export class Vehicle {
       direction = Math.sign(transit.speed || 1),
       forwardX = -Math.sin(yaw),
       forwardZ = -Math.cos(yaw),
-      radius = MAP_R - 13;
+      radius = MAP_R - 38;
     this.active = vehicle;
     this.maxTank = vehicle.maxTank;
     this.speed = Math.sign(transit.speed || 1) * Math.min(5.5, Math.abs(transit.speed));
@@ -481,6 +495,7 @@ export class Vehicle {
           id: vehicle.id,
           tank: vehicle === active ? this.tank : vehicle.tank,
           speed: vehicle === active ? this.speed : vehicle.speed,
+          driverId: vehicle.driver?.def.id || null,
         })),
         driverId: this.escort?.driver?.def.id || null,
         escortVehicleId: this.escort?.id || null,
@@ -595,10 +610,13 @@ export class Vehicle {
   }
 
   updateFollowers(dt) {
-    if (!this.followMode || !this.escort?.driver || this.escort === this.active)
-      return;
+    if (!this.followMode) return;
+    for (const vehicle of this.fleet)
+      if (vehicle.driver && vehicle !== this.active) this.updateFollower(dt, vehicle);
+  }
+
+  updateFollower(dt, v) {
     const g = this.game,
-      v = this.escort,
       b = v.bodies[0],
       lead = g.driving ? this.active.bodies[0] : g.player.pos,
       yaw = g.driving ? lead.yaw : g.player.yaw,
@@ -620,44 +638,15 @@ export class Vehicle {
       d = Math.hypot(dx, dz);
     if (d < 0.35) return;
 
-    const desiredYaw = Math.atan2(-dx, -dz),
-      turn = wrapPI(desiredYaw - b.yaw);
-    b.yaw += clamp(turn, -1.15 * dt, 1.15 * dt);
-    const targetSpeed =
-      d < 6 && leadSpeed < 0.5
-        ? 0
-        : clamp(Math.max(leadSpeed * 0.9, (d - 5) * 1.35), 0, v.maxSpeed);
-    v.speed = lerp(v.speed, targetSpeed, Math.min(1, dt * 1.7));
-    if (v.tank <= 0) v.speed = lerp(v.speed, 0, Math.min(1, dt * 2));
-    const x = b.x - Math.sin(b.yaw) * v.speed * dt,
-      z = b.z - Math.cos(b.yaw) * v.speed * dt;
-    if (
-      v.tank > 0 &&
-      Math.hypot(x, z) < MAP_R - 8 &&
-      !this.blocked(x, z, b.yaw, v.length, v.width, v)
-    ) {
-      b.x = x;
-      b.z = z;
-      b.y = g.world.height(x, z);
-      v.tank = Math.max(0, v.tank - v.speed * dt * 0.018);
+    const moved = advanceVehicleRoute(v, {x:tx,z:tz}, dt,
+      (x,z,yaw) => this.blocked(x,z,yaw,v.length,v.width,v));
+    if (moved) {
+      b.y = g.world.height(b.x,b.z);
       this.applyTransforms(v);
-      if (Math.abs(v.speed) > 1 && this.noiseT <= 0) {
-        this.noiseT = 0.7;
-        g.ecology.noise(b.x, b.z, Math.min(28, 12 + v.speed));
-      }
-    } else {
-      v.speed = 0;
-      // A convoy driver must be able to back out of a blocked approach.
-      // Test the complete vehicle footprint; never teleport through obstacles.
-      const reverseYaw = b.yaw - clamp(turn, -0.9 * dt, 0.9 * dt);
-      const reverseX = b.x + Math.sin(reverseYaw) * 2.2 * dt;
-      const reverseZ = b.z + Math.cos(reverseYaw) * 2.2 * dt;
-      if (v.tank > 0 && !this.blocked(reverseX, reverseZ, reverseYaw, v.length, v.width, v)) {
-        b.x = reverseX; b.z = reverseZ; b.yaw = reverseYaw;
-        b.y = g.world.height(b.x,b.z);
-        v.tank = Math.max(0,v.tank-0.04*dt);
-        this.applyTransforms(v);
-      }
+    }
+    if (v.navigation?.status === "blocked" && !v.navigation.warned) {
+      v.navigation.warned = true;
+      g.ui.alert(`${v.driver.def.name}：通道不足，${v.label}正在等待可通行路线；K 可停车下车。`);
     }
     this.noiseT = Math.max(0, (this.noiseT || 0) - dt);
   }

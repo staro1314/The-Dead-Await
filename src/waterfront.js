@@ -1,3 +1,4 @@
+import { registerUseSite } from "./environment-use.js";
 import * as THREE from "three";
 import { createProps, createBackdrop } from "./reference/combat-source.js";
 import { G, M, RNG, smooth } from "./util.js";
@@ -98,6 +99,8 @@ export function buildWaterfront(world) {
     const p = props.build(name, { seed: options.seed ?? 3, ...options });
     p.position.set(x, world.height(x, z) + elevation, z);
     own(p, true);
+    const site=registerUseSite(world, /^container/.test(name) ? "cargo" : "machine",x,z,null,String(elevation));
+    p.userData.useId=site.id;
     return p;
   }
   function container(x, z, levels, color, length = 20, open = false) {

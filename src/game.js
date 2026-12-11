@@ -1,3 +1,5 @@
+import { EnvironmentUse, USE_RULES } from "./environment-use.js";
+import { SurvivalSystem } from "./survival-system.js";
 import * as THREE from "three";
 import {
   World,
@@ -105,7 +107,7 @@ export const BUILD = {
     hp: 240,
     block: true,
     h: 1.8,
-    desc: "自动射击射程内的目标",
+    desc: "自动射击；优先消耗附近物资箱的弹药，其次消耗随身备弹",
   },
   fire: {
     name: "火盆",
@@ -212,6 +214,7 @@ export class Game {
     this.aim = V3();
     this.driving = false;
     this.regions = {};
+    this.survival = new SurvivalSystem(this);
   }
 
   key(c) {
@@ -229,6 +232,7 @@ export class Game {
   startRun(charId = this.charId) {
     SFX.cancelReloadSounds();
     this.regions = {};
+    this.survival = new SurvivalSystem(this);
     this.destination = null;
     this.crewOrder = "camp";
     this._newRun = true;
@@ -406,6 +410,7 @@ export class Game {
     this.factions.enter(saved?.systemsVersion === 2);
     this.ecology.enter(saved?.systemsVersion === 2);
     this.chronicle.enter();
+    this.worldUse = new EnvironmentUse(this,saved?.environment);
   }
 
   // 火焰与照明弹持有池化光源；清空列表前必须归还，并移除弹体。
@@ -629,6 +634,8 @@ export class Game {
     this.phase = "night";
     this.phaseDur = this.timeLeft = 1800;
     this.spawnT = 2.5;
+    this.nightSpawned = 0;
+    this.nightBudget = Math.min(80,24+this.day*4);
     this.surges = [false, false];
     this.surgeWarn = null;
     this.snatched = false;
@@ -649,23 +656,7 @@ export class Game {
     SFX.stopAmbient();
     this.day++;
     this.produceBaseSupplies();
-    const people =
-      1 +
-      this.survivors.list.filter(
-        (s) =>
-          s.state !== "lost" && [this.stageType, "convoy"].includes(s.region),
-      ).length;
-    const need = Math.max(1, Math.ceil(people / 2));
-    const missingFood = Math.max(0, need - this.res.food),
-      missingWater = Math.max(0, need - this.res.water);
-    this.res.food = Math.max(0, this.res.food - need);
-    this.res.water = Math.max(0, this.res.water - need);
-    if (missingFood || missingWater) {
-      this.player.damage(missingFood * 6 + missingWater * 12, this.player.pos);
-      this.ui.alert(
-        "食物或饮水不足：队伍已出现消耗性损伤，搜刮或与其他队伍交易。",
-      );
-    }
+    this.survival.settleDay();
     this.startDay();
     this.toast("天亮了：可继续探索、建设或驾驶迁徙。改装在车上或工作台进行");
     this.saveRun();
@@ -695,6 +686,7 @@ export class Game {
           id: vehicle.id,
           tank: vehicle.tank,
           speed: vehicle.speed,
+          driverId: vehicle.driver?.def.id || null,
         })),
       escortDriverId =
         transit?.driverId || this.vehicle.escort?.driver?.def.id || null,
@@ -773,6 +765,11 @@ export class Game {
         s.region = "convoy";
         s.mesh.visible = false;
       }
+      for (const state of fleetState) {
+        const driver = this.survivors.byId(state.driverId);
+        const escort = this.vehicle.fleet.find(v => v.id === state.id && v !== this.vehicle.active);
+        if (driver && escort) { this.vehicle.assignEscort(escort,driver); this.vehicle.followMode=true; }
+      }
       if (escortDriverId) {
         const driver = this.survivors.byId(escortDriverId),
           escort = this.vehicle.fleet.find(
@@ -783,6 +780,8 @@ export class Game {
           this.vehicle.followMode = true;
         }
       }
+      if(transit)for(const escort of this.vehicle.fleet)
+        if(escort.driver&&escort!==this.vehicle.active)this.vehicle.placeEscortAtEntry(escort);
       this.toast(
         transit
           ? `沿公路驶入${this.world.cfg.name}，车队继续前进`
@@ -889,6 +888,7 @@ export class Game {
     });
     this.destination = STAGE_TYPES[s.destination] ? s.destination : null;
     this.crewOrder = s.crewOrder || "camp";
+    this.survival = new SurvivalSystem(this,s.survival);
     this.factions.reset(s.factions);
     this.chronicle.reset(s.chronicle);
     for (const actor of this.survivors.list) {
@@ -1023,6 +1023,8 @@ export class Game {
   // ================= 更新 =================
   update(dt) {
     this.time += dt;
+    this.survival.update(dt);
+    this.worldUse?.update(dt);
     this.interactCd -= dt;
     this.turretSfxT -= dt;
     this.caravanSfxT -= dt;
@@ -1073,7 +1075,7 @@ export class Game {
   }
 
   enemyHpMul() {
-    return (1 + 0.17 * (this.day - 1)) * (0.85 + 0.15 * this.nightMul);
+    return Math.min(2.8, (1 + 0.08 * (this.day - 1)) * (0.85 + 0.15 * this.nightMul));
   }
 
   updateSpawns(dt) {
@@ -1100,7 +1102,7 @@ export class Game {
         const n = Math.round((9 + 3 * day) * this.nightMul);
         for (let i = 0; i < n && E.list.length < 50; i++) {
           const p = this.spawnPoint(a, 0.5);
-          if (p) E.spawn(this.pickType(t), p.x, p.z);
+          if (p) { E.spawn(this.pickType(t), p.x, p.z); this.nightSpawned=(this.nightSpawned||0)+1; }
         }
       }
     }
@@ -1129,11 +1131,11 @@ export class Game {
     );
     if (this.spawnT <= 0) {
       this.spawnT = interval;
-      if (E.list.filter((e) => !e.dead).length < 46) {
+      if (E.list.filter((e) => !e.dead).length < 46 && (this.nightSpawned||0)<(this.nightBudget||80)) {
         const n = t > 0.5 && Math.random() < 0.4 ? 2 : 1;
         for (let i = 0; i < n; i++) {
           const p = this.spawnPoint(rand(0, 6.28), 3.2);
-          if (p) E.spawn(this.pickType(t), p.x, p.z);
+          if (p) { E.spawn(this.pickType(t), p.x, p.z); this.nightSpawned=(this.nightSpawned||0)+1; }
         }
       }
     }
@@ -1421,6 +1423,11 @@ export class Game {
           b.angle += diff * Math.min(1, dt * 9);
           b.mesh.userData.head.rotation.y = b.angle;
           if (Math.abs(diff) < 0.25 && b.cd <= 0) {
+            const magazine=this.buildings.find(box=>box.type==='stock'&&box.hp>0&&
+              (box.stock?.ammo||0)>0&&dist2(box.x,box.z,b.x,b.z)<12);
+            if (magazine) magazine.stock.ammo--;
+            else if(P.reserve>0) P.reserve--;
+            else {b.cd=.5;continue;}
             const k = 1 + 0.2 * this.upg.turret;
             b.cd = 0.11 / (k * (this.survivors.has("sharpshooter") ? 1.25 : 1));
             const from = V3(b.x, y + 1.5, b.z).add(
@@ -2253,6 +2260,8 @@ export class Game {
       dist2(n.x, n.z, P.pos.x, P.pos.z) < 3.6
     )
       return { kind: "caravan", label: "抢修车队 · 5 废铁" };
+    const site = this.worldUse?.nearby();
+    if (site) return {kind:"environment",site,label:`利用${USE_RULES[site.kind].name} · E 操作 / X 检视准星物件`};
     return null;
   }
   interact() {
@@ -2263,6 +2272,7 @@ export class Game {
     if (this.interactCd > 0) return;
     const it = this.getInteract();
     if (!it) return;
+    if (it.kind === "environment") { this.ui.showWorldUse?.(it.site); return; }
     if (it.kind === "revive") {
       this.survivors.revive(it.survivor);
       return;

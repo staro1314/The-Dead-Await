@@ -43,7 +43,7 @@
   </style>
   <header>
     <b>怪物实战 / 既有功能回归</b><button id="run" disabled>运行完整验证</button
-    ><span id="status">加载实际游戏…</span
+    ><button id="expedition-run" disabled>验证车队、环境与长期生存</button><span id="status">加载实际游戏…</span
     ><a href="monster-review.html">动作检视</a>
   </header>
   <div
@@ -53,7 +53,7 @@
       >实战形态
       <select id="encounter"></select
     ></label>
-    <button id="stage">进入该形态实战</button>
+    <button id="play-survival">生存试玩（不写存档）</button><button id="stage">进入该形态实战</button>
     <span>在左侧画面 WASD 移动、左键射击，实际伤害与碰撞生效</span>
   </div>
   <main>
@@ -62,7 +62,7 @@
   </main>
   <script type="module">
     import { MONSTER_FORMS } from "/src/monster-profiles.js";
-    import { runRegression } from "/tools/regression.js";
+    import { runRegression, runExpeditionRegression } from "/tools/regression.js";
     const frame = document.getElementById("game"),
       button = document.getElementById("run"),
       status = document.getElementById("status"),
@@ -157,13 +157,30 @@
       results.textContent =
         form.note + "\n\n这是实际游戏对象：可以走近、闪避、射击和观察碰撞。";
     };
+    document.getElementById('play-survival').onclick=()=>{
+      const app=frame.contentWindow.__lnc;if(!app?.combat)return;
+      app.game.saveRun=()=>false;
+      if(!app.playing)frame.contentDocument.getElementById('start-btn').click();
+      app.game.startRun('lis');app.game.paused=false;
+      status.textContent='正常生存试玩 · 自动保存已停用，原存档保持';
+    };
     const ready = setInterval(() => {
       if (frame.contentWindow.__lnc?.combat) {
         clearInterval(ready);
         button.disabled = false;
+        document.getElementById("expedition-run").disabled=false;
         status.textContent = "已加载真实游戏，可运行验证；测试后恢复原存档";
       }
     }, 200);
+    document.getElementById("expedition-run").onclick = async () => {
+      const trigger=document.getElementById("expedition-run");trigger.disabled=true;button.disabled=true;
+      results.textContent="";status.textContent="车队、环境与30日生存验证中…";
+      try {
+        const result=await runExpeditionRegression(frame.contentWindow.__lnc,c=>{results.textContent+=(c.ok?"✓ ":"✗ ")+c.name+"\n";});
+        status.textContent=result.checks.length+" 项进阶验证全部通过";
+      } catch(error){status.textContent="未通过："+error.message;results.textContent+="\n"+error.stack;}
+      finally{trigger.disabled=false;button.disabled=false;}
+    };
     button.onclick = async () => {
       button.disabled = true;
       document.getElementById("stage").disabled = true;

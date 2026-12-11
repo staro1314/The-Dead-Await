@@ -1,3 +1,4 @@
+import { registerUseSite } from "./environment-use.js";
 import * as THREE from "three";
 import { mergeGeometries } from "three/examples/jsm/utils/BufferGeometryUtils.js";
 import { RNG, makeNoise } from "./util.js";
@@ -249,11 +250,17 @@ export function buildVegetationTrees(world, sites) {
       dummy.scale.setScalar(site.s);
       dummy.updateMatrix();
       mesh.setMatrixAt(index, dummy.matrix);
+      const resource=registerUseSite(world,"tree",site.x,site.z,{
+        remove:()=>{mesh.setMatrixAt(index,new THREE.Matrix4().makeScale(0,0,0));mesh.instanceMatrix.needsUpdate=true;},
+      });
+      const collider=world.colliders.find(c=>Math.hypot(c.x-site.x,c.z-site.z)<.01);
+      if(collider)collider.useId=resource.id;
       const healthy = world.type !== "forest" || index % 3 === 0;
       if (healthy)
         for (const spray of templates[type].sprays) {
           const p = spray.p.clone().applyMatrix4(dummy.matrix);
           leafParts.push({
+            useId:resource.id,
             x: p.x,
             y: p.y,
             z: p.z,
@@ -276,6 +283,8 @@ export function buildVegetationTrees(world, sites) {
     dummy.scale.setScalar(p.s);
     dummy.updateMatrix();
     canopy.setMatrixAt(i, dummy.matrix);
+    const resource=world.useSites.find(s=>s.id===p.useId);
+    resource?.visuals.push({remove:()=>{canopy.setMatrixAt(i,new THREE.Matrix4().makeScale(0,0,0));canopy.instanceMatrix.needsUpdate=true;}});
     canopy.setColorAt(
       i,
       new THREE.Color().setHSL(
@@ -436,6 +445,7 @@ export function buildUnderstory(world) {
     )
       continue;
     clusters++;
+    registerUseSite(world,"forage",x,z);
     for (let j = 0; j < 18; j++) {
       const dx = x + rng.range(-0.65, 0.65),
         dz = z + rng.range(-0.65, 0.65);

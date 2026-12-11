@@ -246,11 +246,18 @@ export class Survivors {
     this.game.onSurvivorLost(s);
   }
 
-  damage(s, amount) {
-    if (!s || ["lost", "down", "wagon", "snatched"].includes(s.state))
+  damage(s, amount, source) {
+    if (!s || ["lost", "down", "snatched"].includes(s.state) ||
+        (source !== "survival" && ["wagon","driver"].includes(s.state)))
       return;
     s.hp = Math.max(0, s.hp - amount);
     if (s.hp > 0) return;
+    if (["wagon","driver"].includes(s.state)) {
+      const vehicle=this.game.vehicle.fleet.find(v=>v.driver===s);
+      if(vehicle)this.game.vehicle.releaseEscort(vehicle);
+      s.region=this.game.stageType;
+      s.mesh.position.copy(this.game.campPos);
+    }
     s.state = "down";
     s.downT = 35;
     s.tgt = null;

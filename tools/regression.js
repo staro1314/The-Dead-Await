@@ -1,4 +1,6 @@
 import { MONSTER_FORMS, habitatWeight } from "/src/monster-profiles.js";
+import { planVehicleRoute, advanceVehicleRoute } from "/src/vehicle-navigation.js";
+import { USE_RULES } from "/src/environment-use.js";
 // One suite is shared by the visible in-app-browser runner and CLI adapters.
 export async function runRegression(app, onCheck = () => {}) {
   const g = app.game,
@@ -689,5 +691,124 @@ export async function runRegression(app, onCheck = () => {}) {
     if (originalSave == null)
       localStorage.removeItem("long-night-caravan-expedition-v1");
     else localStorage.setItem("long-night-caravan-expedition-v1", originalSave);
+  }
+}
+
+
+// Advanced expedition checks run in the same visible browser as the game.
+export async function runExpeditionRegression(app,onCheck=()=>{}) {
+  const g=app.game,checks=[],saveKey="long-night-caravan-expedition-v1";
+  const original=localStorage.getItem(saveKey),saveFunction=g.saveRun;
+  const check=(name,ok)=>{checks.push({name,ok});onCheck({name,ok});if(!ok)throw Error(name);};
+  const work=()=>{const duration=g.worldUse.job?.total||1;g.worldUse.update(duration+.01);};
+  try {
+    g.startRun('lis');g.paused=true;g.saveRun=()=>false;g.enemies.clear();
+    const block=(x,z,yaw=0)=>[-1,0,1].some(lx=>[-2,0,2].some(lz=>{
+      const wx=x+Math.cos(yaw)*lx+Math.sin(yaw)*lz,wz=z-Math.sin(yaw)*lx+Math.cos(yaw)*lz;
+      return Math.abs(wx)<2.4&&Math.abs(wz)<5.5;
+    }));
+    const route=planVehicleRoute({x:-14,z:0,yaw:-Math.PI/2},{x:14,z:0},block);
+    check('vehicle route goes around a blocking wall',route.status==='ready'&&route.path.some(p=>Math.abs(p.z)>5.5));
+    check('every planned pose clears wall',route.path.every(p=>!block(p.x,p.z,p.yaw)));
+    const reverse=planVehicleRoute({x:0,z:-8,yaw:0},{x:0,z:6},(x,z)=>Math.abs(x)>1.8||z < -11);
+    check('dead end requires an actual reverse primitive',reverse.status==='ready'&&reverse.path.some(p=>p.reverse));
+    const sealed=planVehicleRoute({x:0,z:0,yaw:0},{x:15,z:0},(x,z)=>Math.hypot(x,z)>3,{maxNodes:300});
+    check('unreachable route reports blocked instead of teleporting',sealed.status==='blocked'&&!sealed.path.length);
+    const vehicle={bodies:[{x:-14,z:0,yaw:-Math.PI/2}],tank:20,maxSpeed:7,speed:0};
+    let safe=true;
+    for(let i=0;i<1500&&Math.hypot(vehicle.bodies[0].x-14,vehicle.bodies[0].z)>3;i++) {
+      advanceVehicleRoute(vehicle,{x:14,z:0},.02,block);
+      safe&&=!block(vehicle.bodies[0].x,vehicle.bodies[0].z,vehicle.bodies[0].yaw);
+    }
+    check('driver traverses computed detour without crossing obstacle',safe&&Math.hypot(vehicle.bodies[0].x-14,vehicle.bodies[0].z)<3);
+    check('detour consumes finite vehicle fuel',vehicle.tank<20&&vehicle.tank>0);
+    check('all principal world materials have registered use sites',['tree','rock','wood','metal','rubber','lamp','wreck','forage'].every(k=>g.world.useSites.some(s=>s.kind===k)));
+    const tree=g.world.useSites.find(s=>s.kind==='tree');
+    g.player.teleport(tree.x+1.4,tree.z);const wood=g.res.timber||0;
+    check('tree harvesting starts a timed job',g.worldUse.start(tree));work();
+    check('harvesting produces finite material and consumes source',g.res.timber===wood+8&&!g.worldUse.available(tree));
+    check('harvest removes corresponding physical obstacle',!g.world.colliders.some(c=>c.useId===tree.id));
+    check('depleted source cannot be harvested twice',!g.worldUse.start(tree));
+    const id=tree.id;g.loadStage(g.stageType);
+    check('harvest depletion survives region reload',!g.worldUse.available(g.world.useSites.find(s=>s.id===id)));
+    const rock=g.world.useSites.find(s=>s.kind==='rock');g.player.teleport(rock.x+1.4,rock.z);
+    g.worldUse.start(rock);g.player.teleport(rock.x+4,rock.z);g.worldUse.update(.1);
+    check('moving cancels work without awarding material',!g.worldUse.job&&!(g.res.stone>0));
+    const forage=g.world.useSites.find(s=>s.kind==='forage');g.player.teleport(forage.x+1,forage.z);g.worldUse.start(forage);work();
+    check('forage depletes immediately',!g.worldUse.available(forage));g.day+=3;
+    check('forage renews only after its regrowth interval',g.worldUse.available(forage));
+    g.enemies.clear();g.player.teleport(g.campPos.x,g.campPos.z);g.res.rawWater=3;g.res.timber=3;const water=g.res.water;
+    check('camp water purification consumes actual ingredients',g.survival.craft('purify')&&g.res.rawWater===0&&g.res.timber===2&&g.res.water===water+3);
+    check('missing ingredients prevent repeated crafting',!g.survival.craft('purify'));
+    const movable=g.world.useSites.find(s=>s.kind==='wood');g.player.teleport(movable.x+1,movable.z);
+    // Movement remains collision-checked; a denied landing must not consume it.
+    const moved=g.worldUse.start(movable,'move');if(moved)work();
+    check('moving does not salvage or duplicate the item',g.worldUse.available(movable));
+    g.startRun('lis');g.saveRun=()=>false;g.enemies.clear();g.paused=true;
+    const primary=g.vehicle.primary.bodies[0];
+    for(const actor of g.survivors.list){actor.state='follow';actor.region=g.stageType;actor.mesh.position.set(primary.x+3,0,primary.z);}
+    g.player.teleport(primary.x,primary.z);
+    check('boarding assigns two separate convoy drivers',g.vehicle.board()&&g.vehicle.fleet.filter(v=>v.driver).length===2&&new Set(g.vehicle.fleet.filter(v=>v.driver).map(v=>v.driver.def.id)).size===2);
+    const drivers=g.vehicle.fleet.filter(v=>v.driver);
+    check('escort entry formation respects actual obstacles',drivers.every(v=>g.vehicle.placeEscortAtEntry(v)));
+    check('escort entry poses stay within traversable map bounds',drivers.every(v=>Math.hypot(v.bodies[0].x,v.bodies[0].z)<60));
+    const fuelBefore=drivers.map(v=>v.tank);
+    primary.x-=Math.sin(primary.yaw)*9;primary.z-=Math.cos(primary.yaw)*9;
+    g.vehicle.applyTransforms(g.vehicle.primary);g.vehicle.speed=0;
+    for(let tick=0;tick<600;tick++) {
+      g.vehicle.updateFollowers(.025);
+      if(tick%100===0)await new Promise(requestAnimationFrame);
+    }
+    check('both real escort vehicles follow using finite fuel',drivers.every((v,i)=>v.tank<fuelBefore[i]));
+    g.vehicle.toggleEscort();
+    check('parking releases all escort drivers',!g.vehicle.fleet.some(v=>v.driver));
+    check('recall assigns the whole available escort fleet',g.vehicle.toggleEscort()&&g.vehicle.fleet.filter(v=>v.driver).length===2);
+
+    for(const v of drivers)g.vehicle.releaseEscort(v);
+    g.driving=false;g.vehicle.active=g.vehicle.primary;
+    const wanted=['collector','collector','collector','collector','farm','farm','farm','bed','bed'];
+    let ordinal=0;
+    for(let j=22;j<38&&ordinal<wanted.length;j++)for(let i=22;i<38&&ordinal<wanted.length;i++) {
+      g.player.teleport(-59+i*2,-59+j*2);
+      if(!g.canBuild(i,j)){g.place(wanted[ordinal++],i,j);}
+    }
+    check('sustainable settlement has physical production and rest facilities',ordinal===wanted.length);
+    g.res.food=0;g.res.water=0;
+    let fed=true;
+    for(let day=0;day<30;day++) {
+      g.day++;g.produceBaseSupplies();g.survival.settleDay();
+      fed&&=!g.survival.state.hungerDays&&!g.survival.state.thirstDays;
+      if(day%5===0)await new Promise(requestAnimationFrame);
+    }
+    check('thirty day maintained base can feed its crew',fed&&g.player.hp===100);
+    check('production storage remains bounded',g.buildings.every(b=>Object.values(b.stock||{}).every(n=>n>=0&&n<=12)));
+    check('daily settlement cannot be charged twice',!g.survival.settleDay());
+    const remoteBuildings=[{type:'collector',i:0,j:0,hp:100,stock:{water:0}},{type:'farm',i:1,j:0,hp:100,stock:{food:0}}];
+    g.regions.forest={buildings:remoteBuildings,lastSimulatedDay:g.day-5};
+    const resident=g.survivors.list[0];resident.region='forest';resident.state='hold';resident.hp=60;
+    g.res.food=g.res.water=0;g.day++;g.produceBaseSupplies();g.survival.settleDay();
+    check('remote residents survive from their own producing settlement',resident.hp>60&&remoteBuildings[0].stock.water>0&&remoteBuildings[1].stock.food>0);
+    check('remote settlement advances its last simulated day',g.regions.forest.lastSimulatedDay===g.day);
+    resident.region=g.stageType;resident.state='follow';
+
+    const before=g.player.hp;
+    for(const b of g.buildings){b.hp=0;b.stock={};}
+    g.res.food=g.res.water=0;
+    for(let day=0;day<3;day++){g.day++;g.survival.settleDay();}
+    check('neglected settlement suffers lasting hunger and damage',g.survival.state.hungerDays===3&&g.survival.state.thirstDays===3&&g.player.hp<before);
+    const injured=g.player.hp;g.player.lastHit=-1000;g.player.update(.1);
+    check('starvation does not vanish through passive health regeneration',g.player.hp<=injured);
+    g.day=1000;check('long term enemy durability is bounded',g.enemyHpMul()<=2.8);
+    g.survival.state.stamina=100;g.player.speedNow=10;g.survival.update(10);
+    check('sprinting spends stamina and triggers exhaustion',g.survival.state.stamina===0&&g.survival.state.exhausted);
+    g.player.speedNow=0;g.survival.update(10);check('rest recovers stamina',g.survival.state.stamina>=30&&!g.survival.state.exhausted);
+    g.saveRun=saveFunction;
+    check('advanced survival state saves and restores',g.saveRun()&&g.resumeRun()&&g.survival.state.hungerDays===3);
+    g.paused=true;
+    return {checks};
+  } finally {
+    g.saveRun=saveFunction;
+    if(original==null)localStorage.removeItem(saveKey);else localStorage.setItem(saveKey,original);
+    g.paused=true;
   }
 }
