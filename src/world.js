@@ -233,7 +233,8 @@ export class World {
     return null;
   }
   isClear(x, z, r = 1) {
-    if (this.isWater?.(x, z)) return false;
+    const onDock=this.isDock?.(x,z)===true;
+    if (this.isWater?.(x, z)&&!onDock) return false;
     const [i, j] = cellOf(x, z);
     if (i < 0 || j < 0 || i >= GN || j >= GN) return false;
     for (let dj = -1; dj <= 1; dj++)
@@ -242,7 +243,7 @@ export class World {
           jj = j + dj;
         if (ii < 0 || jj < 0 || ii >= GN || jj >= GN) return false;
         const s = this.solid[idx(ii, jj)];
-        if (s === 1) return false;
+        if (s === 1&&!onDock) return false;
         if (
           s === 2 &&
           Math.hypot(x - cellCenter(ii, jj)[0], z - cellCenter(ii, jj)[1]) <
@@ -358,6 +359,7 @@ export class World {
     const free = (x, z, r) =>
       Math.hypot(x, z) > 13 &&
       this.roadDist(x, z) > 3.6 &&
+      !this.isDock?.(x,z) &&
       !used.some((u) => Math.hypot(u[0] - x, u[1] - z) < r + u[2]) &&
       (!WATERFRONT_TYPES.has(this.type) ||
         (this.isClear(x, z, r) &&

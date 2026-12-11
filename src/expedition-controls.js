@@ -28,6 +28,16 @@ export function commandCrew(game, command) {
 
 export function navigation(game) {
   const position = game.driving ? game.vehicle.active.bodies[0] : game.player.pos;
+  if(game.driving&&game.vehicle.active?.isBoat) {
+    const region=game.stageType,target=game.destination;
+    let x,z,name=STAGE_TYPES[target]?.name||"本地巡航";
+    if(region==="river") {x=game.vehicle.speed<0?32.9:40.5;z=-17.4;}
+    else if(region==="harbor") {x=target==="river"?33.8:51;z=21;}
+    else {x=33.7;z=20;}
+    const distance=Math.hypot(x-position.x,z-position.z),heading=Math.atan2(-(x-position.x),-(z-position.z));
+    const angle=Math.atan2(Math.sin(heading-position.yaw),Math.cos(heading-position.yaw));
+    return {x,z,distance,angle,name};
+  }
   const yaw = game.world.roadA;
   const x = -Math.sin(yaw)*58, z = -Math.cos(yaw)*58;
   const distance = Math.hypot(x-position.x,z-position.z);

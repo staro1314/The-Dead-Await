@@ -368,6 +368,7 @@ export class Game {
     this.spawnRescues();
     if (saved)
       for (const data of saved.buildings) {
+        if(data.hp<=0)continue;
         const b = this.place(data.type, data.i, data.j);
         b.hp = data.hp;
         b.maxHp = data.maxHp;
@@ -407,8 +408,8 @@ export class Game {
           }
         }
       }
-    this.factions.enter(saved?.systemsVersion === 2);
-    this.ecology.enter(saved?.systemsVersion === 2);
+    this.factions.enter((saved?.systemsVersion||0)>=2);
+    this.ecology.enter((saved?.systemsVersion||0)>=2);
     this.chronicle.enter();
     this.worldUse = new EnvironmentUse(this,saved?.environment);
   }
@@ -663,6 +664,7 @@ export class Game {
     return;
   }
   travel(type, free = false, transit = null) {
+    if(this.vehicle.active?.isBoat&&!['river','harbor','coast','rest'].includes(type)){this.toast("小艇只能驶往河岸、港区或海岸航道");return false;}
     if (
       type !== "rest" &&
       (!STAGE_TYPES[type] ||
@@ -729,8 +731,10 @@ export class Game {
     if (free) {
       this.phase = phase;
       this.timeLeft = left;
-      if (transit) this.vehicle.setRoadEntry(transit);
-      else {
+      if(transit) {
+        if(transit.vehicleId==="skiff")this.vehicle.setWaterEntry(transit);
+        else this.vehicle.setRoadEntry(transit);
+      } else {
         this.vehicle.active =
           this.vehicle.fleet.find((v) => v.id === activeVehicleId) ||
           this.vehicle.primary;
@@ -758,7 +762,7 @@ export class Game {
         body.z - Math.sin(body.yaw) * 2.2,
       );
       this.player.yaw = body.yaw + Math.PI;
-      this.vehicle.board(!!transit);
+      if(transit)this.vehicle.boardVehicle(this.vehicle.active,true);else this.vehicle.board();
       for (const s of carried) {
         if (s.state === "lost" || s.state === "snatched") continue;
         s.state = s.driverVehicle ? "driver" : "wagon";
@@ -780,7 +784,7 @@ export class Game {
           this.vehicle.followMode = true;
         }
       }
-      if(transit)for(const escort of this.vehicle.fleet)
+      if(transit&&transit.vehicleId!=="skiff")for(const escort of this.vehicle.fleet)
         if(escort.driver&&escort!==this.vehicle.active)this.vehicle.placeEscortAtEntry(escort);
       this.toast(
         transit
@@ -796,6 +800,16 @@ export class Game {
   }
 
   continueRoad(transit) {
+    if(transit.vehicleId==="skiff") {
+      const target=this.destination&&["river","harbor","coast"].includes(this.destination)?this.destination:null;
+      const next=transit.nextWaterRegion;
+      if(!["river","harbor","coast"].includes(next))return false;
+      if(!next||next===this.stageType)return false;
+      const stopAtArrival=next===target;
+      const arrived=this.travel(next,true,{...transit,stopAtArrival});
+      if(arrived&&stopAtArrival){this.destination=null;this.saveRun();}
+      return arrived;
+    }
     const route = [
       "outskirts",
       "valley",
@@ -851,14 +865,14 @@ export class Game {
       gas: this.res.gas,
       scrap: this.res.scrap,
       routes: Object.entries(STAGE_TYPES)
-        .filter(([k]) => k !== this.stageType)
+        .filter(([k]) => k !== this.stageType && (!this.vehicle.active?.isBoat || ["river","harbor","coast"].includes(k)))
         .map(([type, d]) => ({
           type,
           ...d,
           desc:
             d.desc +
             (this.regions[type]
-              ? ` · 已建 ${this.regions[type].buildings.length} 座设施`
+              ? ` · 已建 ${this.regions[type].buildings.length} 座设施 · ${this.regions[type].settlement?.lastReport || "等待每日结算"}`
               : " · 未探索"),
           ok: true,
         })),
@@ -902,6 +916,8 @@ export class Game {
       const joined = this.survivors.join(actor.def, actor.x, actor.z, false);
       joined.state = actor.state;
       joined.region = actor.region;
+      joined.order = actor.order || null;
+      joined.hp = actor.hp ?? joined.hp;
     }
     this._newRun = true;
     this.loadStage(s.stageType);
@@ -1323,11 +1339,8 @@ export class Game {
       retarget: 0,
       removed: false,
       stock:
-        type === "farm"
-          ? { food: 0 }
-          : type === "collector"
-            ? { water: 0 }
-            : undefined,
+        type === "farm" ? {food:0} : type === "collector" ? {water:0} :
+          type === "stock" ? {food:0,water:0,scrap:0,gas:0,parts:0,ammo:0,timber:0,stone:0,fiber:0,rubber:0,chemicals:0,rawWater:0,saltWater:0} : undefined,
     };
     this.buildGrid[idx(i, j)] = b;
     this.buildings.push(b);

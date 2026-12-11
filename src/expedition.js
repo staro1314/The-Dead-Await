@@ -3,8 +3,10 @@
 export const SAVE_KEY = "long-night-caravan-expedition-v1";
 export function captureRegion(g) {
   if (!g.world || !g.regions) return;
+  const previous=g.regions[g.stageType];
   g.regions[g.stageType] = {
-    systemsVersion: 2,
+    systemsVersion: 3,
+    settlement: previous?.settlement || {raids:0,lastRaidDay:0,lastReport:"据点尚未遭遇袭击"},
     lastSimulatedDay: g.day,
     environment: g.worldUse?.state || {},
     seed: g.world.seed,

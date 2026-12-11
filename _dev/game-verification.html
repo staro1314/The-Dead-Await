@@ -53,7 +53,7 @@
       >实战形态
       <select id="encounter"></select
     ></label>
-    <button id="play-survival">生存试玩（不写存档）</button><button id="stage">进入该形态实战</button>
+    <button id="play-survival">生存试玩（不写存档）</button><button id="play-watercraft">海岸小艇试玩（无存档）</button><button id="stage">进入该形态实战</button>
     <span>在左侧画面 WASD 移动、左键射击，实际伤害与碰撞生效</span>
   </div>
   <main>
@@ -156,6 +156,15 @@
       status.textContent = form.name + " / " + region + " / " + g.phase;
       results.textContent =
         form.note + "\n\n这是实际游戏对象：可以走近、闪避、射击和观察碰撞。";
+    };
+    document.getElementById('play-watercraft').onclick=()=>{
+      const app=frame.contentWindow.__lnc;if(!app?.combat)return;
+      app.game.saveRun=()=>false;
+      if(!app.playing)frame.contentDocument.getElementById('start-btn').click();
+      const g=app.game;g.startRun('lis');g.loadStage('coast');
+      g.player.teleport(32,20);g.player.yaw=-Math.PI/2;g.player.pitch=0;g.player.snapCamera();
+      g.driving=false;g.paused=false;g.survivors.gather();
+      status.textContent='海岸小艇实际试玩 · E 上船，WASD 驾驶，抵达码头 E 下船；自动保存已停用';
     };
     document.getElementById('play-survival').onclick=()=>{
       const app=frame.contentWindow.__lnc;if(!app?.combat)return;

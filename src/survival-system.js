@@ -30,6 +30,54 @@ export function produceRemote(buildings) {
   }
 }
 
+function rollForRegion(type,day) {
+  let hash=2166136261;
+  for(const c of `${type}:${day}`){hash^=c.charCodeAt(0);hash=Math.imul(hash,16777619);}
+  // Avalanche the sequential day suffix so deterministic days do not form
+  // long, visibly clustered raid streaks for the same settlement.
+  hash^=hash>>>16;hash=Math.imul(hash,0x7feb352d);
+  hash^=hash>>>15;hash=Math.imul(hash,0x846ca68b);hash^=hash>>>16;
+  return (hash>>>0)/4294967296;
+}
+
+function settleRemoteDay(region,type,day,residents) {
+  const buildings=region.buildings||[],settlement=region.settlement ||= {raids:0,lastRaidDay:0,lastReport:"据点尚未遭遇袭击"};
+  produceRemote(buildings);
+  const need=Math.ceil(residents.length/2);let shortFood=need,shortWater=need;
+  for(const key of ["food","water"]) {
+    let left=need;
+    for(const b of buildings)if(b.hp>0)left-=withdraw(b.stock,key,left);
+    if(key==="food")shortFood=left;else shortWater=left;
+  }
+  const walls=buildings.filter(b=>b.hp>0&&b.type==="wall").length,
+    turrets=buildings.filter(b=>b.hp>0&&b.type==="turret").length,
+    spikes=buildings.filter(b=>b.hp>0&&b.type==="spike").length,
+    defense=Math.min(.55,walls*.045+turrets*.13+spikes*.025),
+    raided=rollForRegion(type,day)<Math.max(.035,.28-defense);
+  let raidDamage=false,defended=false;
+  if(raided) {
+    settlement.raids++;
+    const ammoBoxes=buildings.filter(b=>b.hp>0&&b.type==="stock"&&(b.stock?.ammo||0)>0);
+    let ammo=0;for(const box of ammoBoxes)ammo+=withdraw(box.stock,"ammo",Math.min(box.stock.ammo,turrets*4));
+    defended=turrets>0&&ammo>=turrets*2;
+    if(!defended) {
+      const target=buildings.find(b=>b.hp>0&&b.type==="wall")||buildings.find(b=>b.hp>0);
+      if(target)target.hp=Math.max(0,target.hp-(walls?28:18));
+      const loot=buildings.find(b=>b.hp>0&&b.type==="stock");
+      if(loot)for(const key of ["food","water"])withdraw(loot.stock,key,2);
+      raidDamage=true;
+    }
+    settlement.lastRaidDay=day;
+    settlement.lastReport=defended?`第${day}天：据点抵御袭击，消耗弹药${ammo}发`:`第${day}天：据点遭袭，设施受损，队员损失生命`;
+  } else settlement.lastReport=`第${day}天：据点供给稳定，防御值${Math.round(defense*100)}%`;
+  for(const actor of residents) {
+    const harm=(shortFood+shortWater)*8;
+    actor.hp=Math.max(0,Math.min(actor.maxHp,actor.hp+(harm?-harm:5)-(raidDamage?12:0)));
+  }
+  region.buildings=buildings.filter(building=>building.hp>0);
+  return {shortFood,shortWater,raided,defended,defense};
+}
+
 export class SurvivalSystem {
   constructor(game, saved={}) {
     this.game=game;
@@ -94,19 +142,9 @@ export class SurvivalSystem {
       region.lastSimulatedDay ??= g.day-1;
       const days=Math.min(60,Math.max(0,g.day-region.lastSimulatedDay));
       for(let day=0;day<days;day++) {
-        produceRemote(region.buildings);
         const residents=g.survivors.list.filter(a=>a.region===type&&!['lost','snatched'].includes(a.state));
-        const demand=Math.ceil(residents.length/2);
-        let shortage=0;
-        for(const key of ['food','water']) {
-          let left=demand;
-          for(const b of region.buildings)if(b.hp>0)left-=withdraw(b.stock,key,left);
-          shortage+=left;
-        }
-        for(const actor of residents) {
-          actor.hp=Math.max(0,Math.min(actor.maxHp,actor.hp+(shortage?-shortage*8:5)));
-          if(actor.hp<=0)g.survivors.lose(actor);
-        }
+        settleRemoteDay(region,type,region.lastSimulatedDay+day+1,residents);
+        for(const actor of residents)if(actor.hp<=0)g.survivors.lose(actor);
       }
       region.lastSimulatedDay=g.day;
     }

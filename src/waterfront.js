@@ -36,12 +36,17 @@ export function waterfrontTerrain(world, original) {
   const bridgeHeight = (x) =>
     h0 + 6 * Math.min(smooth(6, 24, x), 1 - smooth(38, 56, x));
   world.isBridge = bridge;
+  world.isDock = (x,z) => type==='river'
+    ? x>=23.5&&x<=35.5&&Math.abs(z+17.4)<3.2
+    : type==='harbor'
+      ? (x>=28&&x<=32.4&&Math.abs(z-21)<2.1)||(x>=30&&x<=35.5&&Math.abs(z-21)<3.2)
+      : (x>=27&&x<=32.4&&z>=11&&z<=26)||(x>=29&&x<=35.5&&Math.abs(z-20)<3.2);
   world.roadClearance = (x, z) =>
     type === "river" && Math.abs(z + 25) < 7 && x > -20 && x < 62;
   world.height = (x, z) =>
-    bridge(x, z) ? bridgeHeight(x) : world.terrainHeight(x, z);
+    bridge(x, z) ? bridgeHeight(x) : world.isDock(x,z) ? h0 : world.terrainHeight(x, z);
   world.isWater = (x, z) =>
-    !bridge(x, z) && world.terrainHeight(x, z) < world.seaY + 0.3;
+    !bridge(x, z) && !world.isDock(x,z) && world.terrainHeight(x, z) < world.seaY + 0.3;
 }
 
 export function buildWaterfront(world) {
@@ -185,6 +190,14 @@ export function buildWaterfront(world) {
     const set = createBackdrop(context, { only });
     set.root.position.set(dx, h, dz);
     own(set.root);
+    if(only==='boat') {
+      const x=world.type==='river'?37:world.type==='harbor'?36.5:36;
+      const z=world.type==='river'?-17.4:world.type==='harbor'?21:20;
+      set.root.updateMatrixWorld(true);
+      set.boat.position.set(x-dx,world.seaY-h,z-dz);
+      set.boat.rotation.y=-Math.PI/2;
+      world.watercraft={root:set.boat,parent:set.root,x,z,y:world.seaY,yaw:-Math.PI/2};
+    }
     updates.push(set.update);
     return set;
   }
@@ -243,7 +256,7 @@ export function buildWaterfront(world) {
   } else {
     referenceBackdrop("boat", world.type === "river" ? 4 : 8, -2);
     // Low shore landing: its walkway uses the terrain sampler, not a floating
-    // platform actors could fall through. The boat remains a moored scene prop.
+    // platform actors could fall through; the skiff moors just beyond its end.
     const landingX = world.type === "river" ? 26 : 29;
     for (let z = 12; z <= 25; z += 2) {
       box(
@@ -264,6 +277,12 @@ export function buildWaterfront(world) {
         world.height(landingX, z) - 1.5,
         z,
       );
+    }
+    if(world.type==='river')for(let x=24;x<=35;x+=1) {
+      box(surface("wood"),.98,.16,6.2,x,world.h0+.08,-17.4);
+    }
+    if(world.type==='harbor'||world.type==='coast')for(let x=31;x<=35;x+=1.3) {
+      box(surface("wood"),1.6,.18,6.2,x,world.h0+.08,21);
     }
     for (const [x, z] of [
       [24, 14],

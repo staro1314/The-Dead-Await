@@ -205,6 +205,7 @@ export class Survivors {
         continue;
       }
       s.region = g.stageType;
+      if(s.order==="hold"||s.state==="hold") {s.state="hold";s.mesh.visible=true;s.rig.move(0);continue;}
       s.state = "camp";
       s.mesh.visible = true;
       s.tgt = null;

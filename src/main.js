@@ -438,7 +438,7 @@ function updateHUD() {
   $("vehicle-status").classList.toggle("hidden", !game.driving);
   if (game.driving)
     $("vehicle-status").textContent =
-      `${game.vehicle.active.label} · ${Math.round(Math.abs(game.vehicle.speed) * 3.6)} km/h · 油箱 ${game.vehicle.tank.toFixed(1)} / ${game.vehicle.maxTank} L · 空格刹车 · E 下车 · R 加油 · K 队友跟随`;
+      `${game.vehicle.active.label} · ${Math.round(Math.abs(game.vehicle.speed) * 3.6)} km/h · ${game.vehicle.active.isBoat?"燃料":"油箱"} ${game.vehicle.tank.toFixed(1)} / ${game.vehicle.maxTank} L · 空格刹车 · E 下车 · R 加油 · ${game.vehicle.active.isBoat?"水域导航":"K 队友跟随"}`;
   set(E["day-label"], `第 ${h.day} 天`);
   set(E["stage-label"], h.stage);
   const mm = Math.floor(h.timeLeft / 60),

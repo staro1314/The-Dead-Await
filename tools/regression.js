@@ -124,15 +124,11 @@ export async function runRegression(app, onCheck = () => {}) {
     );
     g.player.reserve = 41;
     g.player.hp = 73;
-    check(
-      "save and resume",
-      g.saveRun() &&
-        g.resumeRun() &&
-        g.driving &&
-        g.player.reserve === 41 &&
-        g.player.hp === 73 &&
-        g.stageType === "outskirts",
-    );
+    const didSave=g.saveRun(),savedState=JSON.parse(localStorage.getItem("long-night-caravan-expedition-v1")||"null"),didResume=didSave&&g.resumeRun();
+    check(didResume&&g.driving&&g.player.reserve===41&&g.player.hp===73&&g.stageType==="outskirts"
+      ? "save and resume"
+      : `save and resume (save=${didSave},resume=${didResume},savedDriving=${savedState?.driving},active=${savedState?.activeVehicleId},stage=${g.stageType},driving=${g.driving},ammo=${g.player.reserve},hp=${g.player.hp})`,
+      didResume&&g.driving&&g.player.reserve===41&&g.player.hp===73&&g.stageType==="outskirts");
     for (const type of [
       "valley",
       "hospital",
@@ -766,13 +762,27 @@ export async function runExpeditionRegression(app,onCheck=()=>{}) {
 
     for(const v of drivers)g.vehicle.releaseEscort(v);
     g.driving=false;g.vehicle.active=g.vehicle.primary;
-    const wanted=['collector','collector','collector','collector','farm','farm','farm','bed','bed'];
+    const wanted=['collector','collector','collector','collector','farm','farm','farm','bed','bed','stock','wall','turret'];
     let ordinal=0;
     for(let j=22;j<38&&ordinal<wanted.length;j++)for(let i=22;i<38&&ordinal<wanted.length;i++) {
       g.player.teleport(-59+i*2,-59+j*2);
       if(!g.canBuild(i,j)){g.place(wanted[ordinal++],i,j);}
     }
     check('sustainable settlement has physical production and rest facilities',ordinal===wanted.length);
+    const chest=g.buildings.find(b=>b.type==='stock');g.res.food=6;g.res.water=4;g.player.reserve=20;
+    const storageSite={id:'test-stock',kind:'built',x:chest.x,z:chest.z,visuals:[],ownedBuilding:chest};
+    const deposited=g.worldUse.transferBuilding(storageSite,'deposit'),storedFood=chest.stock.food,storedAmmo=chest.stock.ammo;
+    check('stock chest stores food, water and ammunition with real inventory movement',deposited&&storedFood===6&&chest.stock.water===4&&storedAmmo===20&&g.res.food===0&&g.player.reserve===0);
+    const withdrawn=g.worldUse.transferBuilding(storageSite,'withdraw');
+    check('stock chest retrieval conserves carried and stored supplies',withdrawn&&g.res.food===6&&g.res.water===4&&g.player.reserve===20&&chest.stock.food===0&&chest.stock.ammo===0);
+    g.res.food=10;chest.stock.food=62;
+    check('stock chest enforces its per-resource capacity',g.worldUse.transferBuilding(storageSite,'deposit')&&g.res.food===8&&chest.stock.food===64);
+    for(const key of Object.keys(chest.stock))chest.stock[key]=0;
+    g.player.reserve=400;chest.stock.ammo=20;
+    check('stock chest cannot overfill carried ammunition or create stock',!g.worldUse.transferBuilding(storageSite,'withdraw')&&g.player.reserve===400&&chest.stock.ammo===20);
+    const wall=g.buildings.find(b=>b.type==='wall');g.player.teleport(wall.x+1,wall.z);const buildingSite={id:'test-wall',kind:'built',x:wall.x,z:wall.z,visuals:[],ownedBuilding:wall};
+    const wallMesh=wall.mesh;check('timed dismantling removes a placed wall and its path blocker',g.worldUse.start(buildingSite));work();
+    check('demolition removes the mesh and opens its construction cell',wall.removed&&!wallMesh.parent&&g.buildGrid[wall.j*60+wall.i]===null);
     g.res.food=0;g.res.water=0;
     let fed=true;
     for(let day=0;day<30;day++) {
@@ -781,14 +791,31 @@ export async function runExpeditionRegression(app,onCheck=()=>{}) {
       if(day%5===0)await new Promise(requestAnimationFrame);
     }
     check('thirty day maintained base can feed its crew',fed&&g.player.hp===100);
-    check('production storage remains bounded',g.buildings.every(b=>Object.values(b.stock||{}).every(n=>n>=0&&n<=12)));
+    check('production storage remains bounded',g.buildings.filter(b=>['collector','farm'].includes(b.type)).every(b=>Object.values(b.stock||{}).every(n=>n>=0&&n<=12)));
     check('daily settlement cannot be charged twice',!g.survival.settleDay());
-    const remoteBuildings=[{type:'collector',i:0,j:0,hp:100,stock:{water:0}},{type:'farm',i:1,j:0,hp:100,stock:{food:0}}];
+    const remoteBuildings=[{type:'collector',i:0,j:0,hp:100,stock:{water:0}},{type:'farm',i:1,j:0,hp:100,stock:{food:0}},
+      {type:'stock',i:2,j:0,hp:180,stock:{ammo:100}},{type:'turret',i:3,j:0,hp:180}];
     g.regions.forest={buildings:remoteBuildings,lastSimulatedDay:g.day-5};
     const resident=g.survivors.list[0];resident.region='forest';resident.state='hold';resident.hp=60;
     g.res.food=g.res.water=0;g.day++;g.produceBaseSupplies();g.survival.settleDay();
     check('remote residents survive from their own producing settlement',resident.hp>60&&remoteBuildings[0].stock.water>0&&remoteBuildings[1].stock.food>0);
     check('remote settlement advances its last simulated day',g.regions.forest.lastSimulatedDay===g.day);
+    const defended=[{type:'collector',i:0,j:0,hp:180,stock:{water:0}},{type:'farm',i:1,j:0,hp:150,stock:{food:0}},
+      {type:'stock',i:2,j:0,hp:250,stock:{food:12,water:12,ammo:100}},
+      {type:'wall',i:3,j:0,hp:300},{type:'wall',i:4,j:0,hp:300},{type:'turret',i:5,j:0,hp:240}];
+    g.regions.forest={buildings:defended,lastSimulatedDay:g.day-45,settlement:{raids:0,lastRaidDay:0,lastReport:''}};
+    resident.region='forest';resident.state='hold';resident.hp=75;g.day++;g.survival.settleDay();
+    check('remote fortifications spend stored ammunition to repel deterministic raids',g.regions.forest.settlement.raids>0&&defended[2].stock.ammo<100);
+    check('remote food production persists and defended walls remain intact',g.regions.forest.lastSimulatedDay===g.day&&defended[3].hp===300&&defended[4].hp===300);
+    const exposed=[{type:'wall',i:0,j:0,hp:120,stock:{}},{type:'stock',i:1,j:0,hp:200,stock:{food:12,water:12}}];
+    const returnStage=g.stageType;g.loadStage('harbor');g.loadStage(returnStage);
+    g.regions.harbor.buildings=exposed;g.regions.harbor.lastSimulatedDay=g.day-59;g.regions.harbor.settlement={raids:0,lastRaidDay:0,lastReport:''};
+    g.day++;g.survival.settleDay();
+    check('undefended remote settlement raids inflict lasting structural damage',g.regions.harbor.settlement.raids>0&&exposed[0].hp<120);
+    check('damaged remote settlement advances and records its report',g.regions.harbor.lastSimulatedDay===g.day&&g.regions.harbor.settlement.lastReport.length>0);
+    g.loadStage('harbor');
+    check('destroyed remote wall stays absent after returning to that region',!g.buildings.some(b=>b.type==='wall'));
+    g.loadStage(returnStage);
     resident.region=g.stageType;resident.state='follow';
 
     const before=g.player.hp;
@@ -804,6 +831,53 @@ export async function runExpeditionRegression(app,onCheck=()=>{}) {
     g.player.speedNow=0;g.survival.update(10);check('rest recovers stamina',g.survival.state.stamina>=30&&!g.survival.state.exhausted);
     g.saveRun=saveFunction;
     check('advanced survival state saves and restores',g.saveRun()&&g.resumeRun()&&g.survival.state.hungerDays===3);
+    g.saveRun=()=>false;
+    g.loadStage('coast');g.paused=true;g.driving=false;
+    let skiff=g.vehicle.fleet.find(v=>v.id==='skiff');const coast=g.world.watercraft;
+    check('coastal scene exposes its authored boat as a real vehicle',!!skiff&&skiff.root.isObject3D&&skiff.bodies[0].y===g.world.seaY);
+    check(`coastal boat center is in navigable water (${coast.x.toFixed(1)},${coast.z.toFixed(1)})`,g.world.isWater(coast.x,coast.z));
+    const coastBlocked=g.vehicle.blocked(coast.x,coast.z,coast.yaw,skiff.length,skiff.width,skiff),coastBlockReason=g.vehicle.blockReason;
+    check(coastBlocked?`coastal skiff footprint clears shoreline and obstacles (${coastBlockReason})`:'coastal skiff footprint clears shoreline and obstacles',!coastBlocked);
+    g.player.teleport(32,20);g.player.yaw=-Math.PI/2;g.vehicle.active=g.vehicle.primary;
+    check('shore player can reach boat boarding interaction',g.vehicle.nearVehicle()?.id==='skiff');
+    const boatFuel=skiff.tank;
+    check('player can board the boat from the shore dock',g.vehicle.board()&&g.vehicle.active===skiff&&g.driving);
+    g.saveRun=saveFunction;const persistedFuel=g.vehicle.tank,persistedBoat=g.saveRun()&&g.resumeRun();skiff=g.vehicle.active;
+    check('active boat, fuel and driving state survive save and resume',persistedBoat&&g.driving&&skiff.id==='skiff'&&g.vehicle.tank===persistedFuel);
+    g.saveRun=()=>false;
+    const boatStart=skiff.bodies[0].x;
+    g._keys.add('KeyW');for(let i=0;i<40;i++)g.vehicle.update(.05);g._keys.clear();
+    const hullMoved=skiff.bodies[0].x>boatStart+2;
+    check(hullMoved?'boat throttle moves the real hull through water':`boat throttle moves the real hull through water (${boatStart.toFixed(1)}→${skiff.bodies[0].x.toFixed(1)},${g.vehicle.speed.toFixed(1)} m/s,${g.vehicle.blockReason||'clear'})`,hullMoved);
+    check('boat engine consumes its own finite fuel',skiff.tank<boatFuel);
+    skiff.bodies[0].x=43;skiff.bodies[0].z=20;skiff.bodies[0].yaw=-Math.PI/2;skiff.bodies[0].y=g.world.seaY;g.vehicle.speed=0;g.vehicle.applyTransforms(skiff);
+    check('open water does not allow disembarking onto the seabed',!g.vehicle.exit()&&g.driving);
+    skiff.bodies[0].x=36;skiff.bodies[0].z=20;skiff.bodies[0].yaw=-Math.PI/2;skiff.bodies[0].y=g.world.seaY;g.vehicle.speed=0;g.vehicle.tank=skiff.tank;g.vehicle.applyTransforms(skiff);
+    const landingProbe=[-6.2,-5.2,-4.2,-3.2,3.8,4.8,5.8].flatMap(forward=>[-1.2,0,1.2].map(lateral=>{const x=36-Math.sin(-Math.PI/2)*forward,z=20-Math.sin(-Math.PI/2)*lateral;return [x,z,g.world.isClear(x,z,.4),g.world.isWater(x,z),g.world.inCaravan(x,z,.4)];}));
+    const landed=g.vehicle.exit();
+    const shoreExit=landed&&!g.driving&&!g.world.isWater(g.player.pos.x,g.player.pos.z);
+    check(shoreExit?'boat can disembark only at a walkable shore landing':`boat can disembark only at a walkable shore landing ${JSON.stringify(landingProbe)}`,shoreExit);
+    g.loadStage('river');g.driving=true;const riverBoat=g.vehicle.fleet.find(v=>v.id==='skiff');
+    g.destination='coast';
+    check('river stage has a passable mooring dock',!!riverBoat&&g.world.isWater(riverBoat.bodies[0].x,riverBoat.bodies[0].z)&&!g.world.isWater(28,-17.4));
+    const atGate={vehicleId:'skiff',speed:5,tank:riverBoat.tank,nextWaterRegion:'harbor',waterDirection:1,fleetState:[]};
+    check('boat migrates along the river and retains fuel in the next port',g.continueRoad(atGate)&&g.stageType==='harbor'&&g.vehicle.active.isBoat&&g.vehicle.tank===atGate.tank&&g.destination==='coast');
+    const harborBoat=g.vehicle.active;harborBoat.bodies[0].x=50.8;harborBoat.bodies[0].z=21;harborBoat.bodies[0].y=g.world.seaY;harborBoat.bodies[0].yaw=-Math.PI/2;g.vehicle.speed=5;g.vehicle.tank=harborBoat.tank;g.driving=true;g.vehicle.applyTransforms(harborBoat);
+    check('harbor to selected coast destination completes and stops the voyage',g.continueRoad({vehicleId:'skiff',speed:5,tank:harborBoat.tank,nextWaterRegion:'coast',waterDirection:1,fleetState:[]})&&g.stageType==='coast'&&!g.destination&&g.vehicle.active.isBoat&&g.vehicle.speed===0);
+    g.destination='river';
+    check('coast reverses through harbor toward the river',g.continueRoad({vehicleId:'skiff',speed:-5,tank:g.vehicle.tank,nextWaterRegion:'harbor',waterDirection:-1,fleetState:[]})&&g.stageType==='harbor'&&g.vehicle.active.isBoat&&g.vehicle.active.bodies[0].x===51&&g.vehicle.speed<0);
+    const reverseFuel=g.vehicle.tank;
+    check('reverse harbor entry continues into river and stops at the selected region',g.continueRoad({vehicleId:'skiff',speed:-5,tank:reverseFuel,nextWaterRegion:'river',waterDirection:-1,fleetState:[]})&&g.stageType==='river'&&!g.destination&&g.vehicle.active.bodies[0].x===40.5&&g.vehicle.tank===reverseFuel&&g.vehicle.speed===0);
+    const upstream=g.vehicle.active;upstream.speed=-2;g.vehicle.speed=-2;
+    check('river upstream end does not bounce the skiff between regions',g.vehicle.waterExit(upstream,32.5,-17.4)===null);
+    for(const [region,x,z] of [['river',37,-17.4],['harbor',36.5,21],['coast',36,20]]) {
+      g.loadStage(region);g.paused=true;const boat=g.vehicle.fleet.find(v=>v.id==='skiff');
+      Object.assign(boat.bodies[0],{x,y:g.world.seaY,z,yaw:-Math.PI/2});g.vehicle.active=boat;g.vehicle.speed=0;g.vehicle.tank=boat.tank;g.driving=true;g.vehicle.applyTransforms(boat);
+      const landing=boat.bodies[0],probe=[-6.2,-5.2,-4.2,-3.2,3.8,4.8,5.8].flatMap(forward=>[-1.2,0,1.2].map(lateral=>{const px=landing.x-Math.sin(landing.yaw)*forward,pz=landing.z-Math.sin(landing.yaw)*lateral;return [px,pz,g.world.isClear(px,pz,.4),g.world.isWater(px,pz),g.world.inCaravan(px,pz,.4)];}));
+      const leftBoat=g.vehicle.exit();
+      const dockExit=leftBoat&&!g.driving&&!g.world.isWater(g.player.pos.x,g.player.pos.z);
+      check(dockExit?`${region} dock lets the player leave the boat on walkable ground`:`${region} dock lets the player leave the boat on walkable ground ${JSON.stringify(probe)}`,dockExit);
+    }
     g.paused=true;
     return {checks};
   } finally {

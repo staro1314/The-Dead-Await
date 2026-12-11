@@ -33,6 +33,10 @@ export function createEnvironmentPanel(game, site, close) {
     const gather=document.createElement('button');gather.textContent=game.worldUse.available(site)?rule.removable?'开始拆解':'开始采集':'已耗尽';gather.disabled=!game.worldUse.available(site);
     if(site.ownedBuilding)gather.textContent='拆回设施 · 回收库存与部分材料';
     gather.onclick=()=>{close();game.worldUse.start(site);};panel.append(gather);
+    if(site.ownedBuilding?.type==='stock')for(const [direction,label] of [['deposit','存入随身物资'],['withdraw','取回箱内物资']]) {
+      const transfer=document.createElement('button');transfer.textContent=label;
+      transfer.onclick=()=>{game.worldUse.transferBuilding(site,direction);panel.querySelector('[data-inventory]')?.replaceChildren(document.createTextNode(inventoryText(game)));};panel.append(transfer);
+    }
     if(['wood','metal','rubber'].includes(site.kind)) {
       const move=document.createElement('button');move.textContent='搬到面前空地 · 不拆解';move.onclick=()=>{close();game.worldUse.start(site,'move');};panel.append(move);
     }

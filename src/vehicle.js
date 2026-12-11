@@ -46,6 +46,7 @@ export class Vehicle {
     this.fleet = [this.primary];
     this.active = this.primary;
     this.spawnSupportVehicles();
+    this.spawnWatercraft();
     this.refreshBodies();
   }
 
@@ -89,6 +90,13 @@ export class Vehicle {
     }
   }
 
+  spawnWatercraft() {
+    const craft=this.game.world.watercraft;
+    if(!craft)return;
+    const body={x:craft.x,y:craft.y,z:craft.z,yaw:craft.yaw,halfWidth:1.25,halfLength:3.7};
+    this.fleet.push({id:"skiff",label:"港用小艇",root:craft.root,bodies:[body],speed:0,tank:42,maxTank:50,maxSpeed:8.5,length:body.halfLength,width:body.halfWidth,isBoat:true,driver:null});
+  }
+
   refreshBodies() {
     this.game.world.vehicleBodies = this.fleet.flatMap((v) => v.bodies);
   }
@@ -108,7 +116,7 @@ export class Vehicle {
 
   dispose() {
     for (const vehicle of this.fleet) {
-      if (vehicle === this.primary) continue;
+      if (vehicle === this.primary || vehicle.isBoat) continue;
       this.game.scene.remove(vehicle.root);
       vehicle.root.userData.dispose?.();
     }
@@ -134,11 +142,12 @@ export class Vehicle {
   nearVehicle() {
     const p = this.game.player.pos;
     let best = null,
-      bestDistance = 4;
+      bestDistance = Infinity;
     for (const vehicle of this.fleet) {
       const c = this.vehicleCab(vehicle),
         distance = Math.hypot(p.x - c.x, p.z - c.z);
-      if (distance < bestDistance) {
+      const interactionRange=vehicle.isBoat?5.2:4;
+      if (distance < interactionRange && distance < bestDistance) {
         best = vehicle;
         bestDistance = distance;
       }
@@ -150,10 +159,11 @@ export class Vehicle {
     return !!this.nearVehicle();
   }
 
-  board(keepKeys = false) {
-    const g = this.game,
-      selected = this.nearVehicle();
-    if (g.player.dead || !selected) return false;
+  board(keepKeys = false) { return this.boardVehicle(this.nearVehicle(),keepKeys); }
+
+  boardVehicle(selected,keepKeys=false) {
+    const g=this.game;
+    if(g.player.dead||!selected)return false;
     if (selected.driver) this.releaseEscort(selected);
     this.active = selected;
     this.speed = selected.speed;
@@ -184,14 +194,14 @@ export class Vehicle {
         s.mesh.visible = false;
         boarded.push(s);
       }
-    this.followMode = true;
-    const escort = this.fleet.find(
-      (v) => v !== selected && v !== this.primary,
+    this.followMode = !selected.isBoat;
+    const escort = selected.isBoat ? null : this.fleet.find(
+      (v) => v !== selected && v !== this.primary && !v.isBoat,
     );
     if (escort && !escort.driver && boarded.length) this.assignEscort(escort, boarded[0]);
     let driverIndex = 1;
-    for (const other of this.fleet)
-      if (other !== selected && other !== this.primary && other !== escort && !other.driver && boarded[driverIndex])
+    if(!selected.isBoat)for (const other of this.fleet)
+      if (other !== selected && other !== this.primary && !other.isBoat && other !== escort && !other.driver && boarded[driverIndex])
         this.assignEscort(other, boarded[driverIndex++]);
     this.refreshBodies();
     g.toast(
@@ -211,15 +221,14 @@ export class Vehicle {
     vehicle.tank = this.tank;
     const b = vehicle.bodies[0];
     let spot = null;
-    for (const side of [-1, 1])
-      for (const z of [-1.2, 0, 2]) {
-        const x = b.x + Math.cos(b.yaw) * side * 2.15 + Math.sin(b.yaw) * z,
-          wz = b.z - Math.sin(b.yaw) * side * 2.15 + Math.cos(b.yaw) * z;
-        if (g.world.isClear(x, wz, 0.4) && !g.world.inCaravan(x, wz, 0.4)) {
-          spot = { x, z: wz };
-          break;
-        }
-      }
+    const exits=vehicle.isBoat
+      ? [-6.2,-5.2,-4.2,-3.2,3.8,4.8,5.8].flatMap(forward=>[-1.2,0,1.2].map(lateral=>({forward,lateral})))
+      : [-2.15,2.15].flatMap(lateral=>[-1.2,0,2].map(forward=>({forward,lateral})));
+    for(const offset of exits) {
+      const x=b.x-Math.sin(b.yaw)*offset.forward+Math.cos(b.yaw)*offset.lateral,
+        wz=b.z-Math.cos(b.yaw)*offset.forward-Math.sin(b.yaw)*offset.lateral;
+      if(g.world.isClear(x,wz,.4)&&!g.world.inCaravan(x,wz,.4)){spot={x,z:wz};break;}
+    }
     if (!spot) {
       g.toast("两侧被挡住了，换个位置停车");
       return false;
@@ -310,7 +319,8 @@ export class Vehicle {
   placeEscortAtEntry(vehicle) {
     const lead=this.active.bodies[0],b=vehicle.bodies[0];
     const side=vehicle.id==="rescue-van"?1:-1;
-    for(const behind of [23,26,29])for(const lane of [3.2,5.2,7.2]) {
+    const behindOffsets=[18,21,24,27,30,33,36,39,42],lanes=[side*3.2,side*5.2,side*7.2,side*9.2,0,-side*3.2];
+    for(const behind of behindOffsets)for(const lane of lanes) {
       const x=lead.x+Math.sin(lead.yaw)*behind+Math.cos(lead.yaw)*side*lane;
       const z=lead.z+Math.cos(lead.yaw)*behind-Math.sin(lead.yaw)*side*lane;
       if(Math.hypot(x,z)>58||this.blocked(x,z,lead.yaw,vehicle.length,vehicle.width,vehicle))continue;
@@ -328,9 +338,10 @@ export class Vehicle {
       g.toast("队友车辆已停放，司机下车跟队");
       return false;
     }
+    if(this.active?.isBoat){g.toast("小艇不能拖带陆上车辆；步行到码头后可上下船");return false;}
     let assigned=0;
     for(const vehicle of this.fleet) {
-      if(vehicle===this.active||vehicle===this.primary||vehicle.driver)continue;
+      if(vehicle===this.active||vehicle===this.primary||vehicle.isBoat||vehicle.driver)continue;
       const driver=g.survivors.list.find(s=>['wagon','camp','follow','return'].includes(s.state)&&
         [g.stageType,'convoy'].includes(s.region)&&!s.driverVehicle&&
         (s.region==='convoy'||Math.hypot(s.mesh.position.x-vehicle.bodies[0].x,s.mesh.position.z-vehicle.bodies[0].z)<30));
@@ -366,16 +377,18 @@ export class Vehicle {
       W = g.world,
       own = new Set(vehicle?.bodies || []);
     const nearbyColliders = W.colliders.filter(c => Math.hypot(c.x-x,c.z-z)<halfLength+halfWidth+c.r+1);
+    let waterSamples=0,sampleCount=0;
     for (const lx of [-halfWidth, 0, halfWidth])
       for (const lz of [-halfLength, 0, halfLength - 0.3]) {
         const wx = x + Math.cos(yaw) * lx + Math.sin(yaw) * lz,
           wz = z - Math.sin(yaw) * lx + Math.cos(yaw) * lz;
-        if (W.isWater?.(wx, wz)) { this.blockReason = "水域不可通行"; return true; }
-        if (
-          Math.abs(W.height(wx + 1, wz) - W.height(wx, wz)) > 0.85 ||
-          Math.abs(W.height(wx, wz + 1) - W.height(wx, wz)) > 0.85
-        )
-          { this.blockReason = "坡度过陡"; return true; }
+        sampleCount++;
+        if(W.isWater?.(wx,wz))waterSamples++;
+        if(!vehicle?.isBoat&&W.isWater?.(wx,wz)){this.blockReason="水域不可通行";return true;}
+        if(!vehicle?.isBoat&&(
+          Math.abs(W.height(wx+1,wz)-W.height(wx,wz))>.85||
+          Math.abs(W.height(wx,wz+1)-W.height(wx,wz))>.85))
+          {this.blockReason="坡度过陡";return true;}
         for (const c of nearbyColliders)
           if (Math.hypot(wx - c.x, wz - c.z) < c.r + 0.35) {
             this.blockReason = "静态障碍挡路";
@@ -407,6 +420,7 @@ export class Vehicle {
           )
             { this.blockReason = "建筑挡路"; return true; }
       }
+    if(vehicle?.isBoat&&waterSamples<Math.ceil(sampleCount*.55)){this.blockReason="小艇船身需要保持在水面，靠码头后再下船";return true;}
     return false;
   }
 
@@ -426,11 +440,27 @@ export class Vehicle {
       g.world.caravanPos.set(b.x, b.y, b.z);
       if (g.lightAnchors)
         root.userData.lantern.getWorldPosition(g.lightAnchors.lantern);
+    } else if(vehicle.isBoat) {
+      root.parent?.updateMatrixWorld(true);
+      root.position.copy(root.parent ? root.parent.worldToLocal(new THREE.Vector3(b.x,b.y,b.z)) : new THREE.Vector3(b.x,b.y,b.z));
+      root.rotation.y=b.yaw;
     } else {
-      root.position.set(b.x, b.y, b.z);
-      root.rotation.y = b.yaw;
+      root.position.set(b.x,b.y,b.z);
+      root.rotation.y=b.yaw;
     }
     this.refreshBodies();
+  }
+
+  setWaterEntry(transit) {
+    const craft=this.fleet.find(v=>v.isBoat),water=this.game.world.watercraft;
+    if(!craft||!water)return false;
+    const direction=Math.sign(transit.waterDirection||transit.speed||1),b=craft.bodies[0];
+    const x=this.game.stageType==="river"&&direction<0?40.5:
+      this.game.stageType==="harbor"&&direction<0?51:water.x;
+    this.active=craft;this.maxTank=craft.maxTank;this.tank=clamp(transit.tank??craft.tank,0,craft.maxTank);
+    this.speed=transit.stopAtArrival?0:direction*Math.min(5.5,Math.abs(transit.speed||0));
+    craft.speed=this.speed;craft.tank=this.tank;b.x=x;b.z=water.z;b.y=water.y;b.yaw=direction>=0?-Math.PI/2:Math.PI/2;
+    this.applyTransforms(craft);return true;
   }
 
   setRoadEntry(transit) {
@@ -451,7 +481,7 @@ export class Vehicle {
     b.x = -forwardX * direction * radius;
     b.z = -forwardZ * direction * radius;
     b.yaw = yaw;
-    b.y = g.world.height(b.x, b.z);
+    b.y = active.isBoat ? g.world.seaY : g.world.height(b.x,b.z);
     for (let i = 1; i < vehicle.bodies.length; i++) {
       const prev = vehicle.bodies[i - 1],
         trailer = vehicle.bodies[i],
@@ -464,6 +494,15 @@ export class Vehicle {
     this.applyTransforms(vehicle);
     if (vehicle === this.primary) g.updateCaravanGrid();
     return vehicle;
+  }
+
+  waterExit(vehicle,x,z) {
+    const direction=Math.sign(vehicle.speed||this.speed||1),type=this.game.stageType;
+    if(type==="river"&&direction>0&&x>40.5)return {next:"harbor",direction};
+    if(type==="harbor"&&direction>0&&x>51)return {next:"coast",direction};
+    if(type==="harbor"&&direction<0&&x<33.8)return {next:"river",direction};
+    if(type==="coast"&&direction<0&&x<33.7)return {next:"harbor",direction};
+    return null;
   }
 
   update(dt) {
@@ -485,7 +524,15 @@ export class Vehicle {
     const yaw = b.yaw + steer * 0.62 * clamp(this.speed / 4, -1, 1) * dt;
     const x = b.x - Math.sin(yaw) * this.speed * dt,
       z = b.z - Math.cos(yaw) * this.speed * dt;
-    if (Math.hypot(x, z) > MAP_R - 7) {
+    const waterExit=active.isBoat?this.waterExit(active,x,z):null;
+    const atLandExit=!active.isBoat&&Math.hypot(x,z)>MAP_R-7;
+    const atWaterEdge=active.isBoat&&(Math.abs(x)>MAP_R-7||Math.abs(z)>MAP_R-7);
+    if(waterExit){
+      this.pendingTransition={vehicleId:active.id,speed:this.speed,tank:this.tank,waterDirection:waterExit.direction,nextWaterRegion:waterExit.next,
+        fleetState:this.fleet.map(v=>({id:v.id,tank:v===active?this.tank:v.tank,speed:v===active?this.speed:v.speed,driverId:v.driver?.def.id||null}))};
+      this.speed=0;this.active.speed=0;
+    } else if(atWaterEdge){this.speed=0;this.active.speed=0;if(this.warnT<=0){g.toast("已到本区航道边界，请靠港或返回水域");this.warnT=4;}}
+    else if (atLandExit) {
       this.pendingTransition = {
         yaw,
         speed: this.speed,
@@ -520,7 +567,7 @@ export class Vehicle {
       b.yaw = yaw;
       this.tank = Math.max(0, this.tank - Math.abs(this.speed) * dt * 0.035);
     }
-    b.y = g.world.height(b.x, b.z);
+    b.y=active.isBoat?g.world.seaY:g.world.height(b.x,b.z);
 
     if (active === this.primary) {
       for (let i = 1; i < bodies.length; i++) {
@@ -597,7 +644,7 @@ export class Vehicle {
       g.updateCaravanGrid();
       this.gridTimer = 0.35;
     }
-    if (Math.abs(this.speed) > 3)
+    if(!active.isBoat&&Math.abs(this.speed)>3)
       for (const e of g.enemies.list)
         if (
           !e.dead &&

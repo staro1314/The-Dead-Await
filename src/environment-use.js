@@ -157,6 +157,29 @@ export class EnvironmentUse {
     g.saveRun();
   }
 
+
+  transferBuilding(site,direction) {
+    const g=this.game,b=site?.ownedBuilding;
+    if(!b||b.removed||b.type!=="stock"||!["deposit","withdraw"].includes(direction))return false;
+    const keys=["food","water","scrap","gas","parts","ammo","timber","stone","fiber","rubber","chemicals","rawWater","saltWater"];
+    b.stock||={};let changed=0;
+    for(const key of keys) {
+      const carried=key==="ammo"?g.player.reserve:(g.res[key]||0),stored=b.stock[key]||0;
+      if(direction==="deposit") {
+        const amount=Math.min(carried,Math.max(0,64-stored));
+        if(key==="ammo")g.player.reserve-=amount;else g.res[key]-=amount;
+        b.stock[key]=stored+amount;changed+=amount;
+      } else {
+        const amount=Math.min(stored,key==="ammo"?Math.max(0,300-carried):9999);
+        if(key==="ammo")g.player.reserve+=amount;else g.res[key]=(g.res[key]||0)+amount;
+        b.stock[key]=stored-amount;changed+=amount;
+      }
+    }
+    if(changed)g.saveRun();
+    g.toast(changed?`物资箱${direction==="deposit"?"已存入":"已取出"} ${changed} 单位`:"没有可转移物资或箱体已满");
+    return changed>0;
+  }
+
   nearby() {
     const g=this.game,p=g.player.pos;
     let best=null,distance=2.5;
