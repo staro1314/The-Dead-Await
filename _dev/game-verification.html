@@ -53,7 +53,7 @@
       >实战形态
       <select id="encounter"></select
     ></label>
-    <button id="play-survival">生存试玩（不写存档）</button><button id="play-watercraft">海岸小艇试玩（无存档）</button><button id="stage">进入该形态实战</button>
+    <button id="lis-run">验证丽丝角色与动作</button><a href="lis-review.html">丽丝三维检视</a><button id="play-survival">生存试玩（不写存档）</button><button id="play-watercraft">海岸小艇试玩（无存档）</button><button id="stage">进入该形态实战</button>
     <span>在左侧画面 WASD 移动、左键射击，实际伤害与碰撞生效</span>
   </div>
   <main>
@@ -62,7 +62,7 @@
   </main>
   <script type="module">
     import { MONSTER_FORMS } from "/src/monster-profiles.js";
-    import { runRegression, runExpeditionRegression } from "/tools/regression.js";
+    import { runRegression, runExpeditionRegression, runLisRegression } from "/tools/regression.js";
     const frame = document.getElementById("game"),
       button = document.getElementById("run"),
       status = document.getElementById("status"),
@@ -189,6 +189,11 @@
         status.textContent=result.checks.length+" 项进阶验证全部通过";
       } catch(error){status.textContent="未通过："+error.message;results.textContent+="\n"+error.stack;}
       finally{trigger.disabled=false;button.disabled=false;}
+    };
+    document.getElementById('lis-run').onclick=async()=>{
+      const trigger=document.getElementById('lis-run');trigger.disabled=true;results.textContent='';status.textContent='丽丝三维角色与动作验证中…';
+      try{const result=await runLisRegression(frame.contentWindow.__lnc,c=>{results.textContent+=(c.ok?'✓ ':'✗ ')+c.name+'\n';});status.textContent=result.checks.length+' 项丽丝角色与动作验证全部通过';}
+      catch(error){status.textContent='未通过：'+error.message;results.textContent+='\n'+error.stack;}finally{trigger.disabled=false;}
     };
     button.onclick = async () => {
       button.disabled = true;

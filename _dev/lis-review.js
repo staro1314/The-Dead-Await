@@ -1,0 +1,21 @@
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {HumanRig,loadHumans,setHumanWeapon} from '/src/real-human.js';
+import {createReferenceCombat} from '/src/reference/combat.js';
+const renderer=new THREE.WebGLRenderer({antialias:true});renderer.setSize(innerWidth,innerHeight);renderer.setPixelRatio(Math.min(devicePixelRatio,2));renderer.toneMapping=THREE.ACESFilmicToneMapping;renderer.shadowMap.enabled=true;document.body.append(renderer.domElement);
+const scene=new THREE.Scene();scene.background=new THREE.Color(0x303440);scene.add(new THREE.HemisphereLight(0xd8e7ff,0x56474a,2.1));
+for(const [x,y,z,c,i] of [[-3,5,4,0xffe9d4,3],[3,3,-3,0xcfb4f5,3],[0,2,4,0xffffff,.7]]){const l=new THREE.DirectionalLight(c,i);l.position.set(x,y,z);scene.add(l);}
+const floor=new THREE.Mesh(new THREE.CircleGeometry(3,80),new THREE.MeshStandardMaterial({color:0x252b32,roughness:.9}));floor.rotation.x=-Math.PI/2;scene.add(floor);
+const camera=new THREE.PerspectiveCamera(32,innerWidth/innerHeight,.01,30);camera.position.set(1.9,1.35,3.6);const controls=new OrbitControls(camera,renderer.domElement);controls.target.set(0,.96,0);controls.update();
+await loadHumans();const combat=await createReferenceCombat({scene,camera,renderer,fx:{lights:{acquire:()=>null}},game:()=>null});combat.weapon.setVisible(false);setHumanWeapon(combat.worldWeapon);
+const rig=new HumanRig('lis',{armed:false});scene.add(rig.root);
+const state=document.querySelector('#state'),result=document.querySelector('#result');state.textContent='待机 · 可拖动旋转观察';
+const actions={待机:()=>{rig.reset();rig.armed=false;rig.move(0)},行走:()=>{rig.reset();rig.armed=false;rig.move(1.6)},跑步:()=>{rig.reset();rig.armed=false;rig.move(5.5)},持枪:()=>{rig.reset();rig.armed=true;rig.equip();rig.move(0)},射击:()=>{rig.reset();rig.armed=true;rig.equip();rig.shoot()},换弹:()=>{rig.reset();rig.armed=true;rig.equip();rig.once('reload')},蹲伏:()=>{rig.reset();rig.armed=false;rig.setCrouch(true);rig.move(0)},驾驶:()=>{rig.reset();rig.armed=false;rig.pose('sit')},受击:()=>rig.hit(),倒地:()=>rig.death()};
+let actionName='待机';for(const [name,act] of Object.entries(actions)){const b=document.createElement('button');b.textContent=name;b.onclick=()=>{actionName=name;act();state.textContent=name};document.querySelector('#actions').append(b);}
+const view=(position,target)=>{camera.position.set(...position);controls.target.set(...target);controls.update();};
+document.querySelector('#hands').onclick=()=>{actions['持枪']();actionName='持枪';state.textContent='右手握持近景';rig.update(.1);const target=rig.arms[0].hand.getWorldPosition(new THREE.Vector3());view(target.clone().add(new THREE.Vector3(-.42,-.06,.26)).toArray(),target.toArray());};document.querySelector('#feet').onclick=()=>view([.5,.3,.65],[0,.22,0]);
+document.querySelector('#bust').onclick=()=>view([0,1.49,1.35],[0,1.46,0]);document.querySelector('#side').onclick=()=>view([.53,1.64,.25],[0,1.61,0]);
+document.querySelector('#front').onclick=()=>view([0,1.15,3.5],[0,.95,0]);document.querySelector('#back').onclick=()=>view([0,1.15,-3.5],[0,.95,0]);document.querySelector('#close').onclick=()=>view([0,1.64,.62],[0,1.61,0]);document.querySelector('#full').onclick=()=>view([1.9,1.35,3.6],[0,.96,0]);
+document.querySelector('#verify').onclick=async()=>{result.textContent='';for(const [name,act] of Object.entries(actions)){act();for(let i=0;i<60;i++)rig.update(1/60);const mesh=rig.appearance.mesh;mesh.skeleton.update();const v=new THREE.Vector3();let valid=true;for(let i=0;i<mesh.geometry.attributes.position.count;i+=137){mesh.getVertexPosition(i,v);valid&&=Number.isFinite(v.x+v.y+v.z)&&v.length()<8;}result.textContent+=(valid?'✓ ':'✗ ')+name+' 骨骼与蒙皮有限\n';await new Promise(requestAnimationFrame);}rig.reset();rig.armed=false;rig.move(0);state.textContent='全部动作验证完成';};
+const clock=new THREE.Clock();function draw(){requestAnimationFrame(draw);const dt=Math.min(clock.getDelta(),.05);if(actionName==='射击'&&Math.sin(performance.now()*.008)>.98)rig.shoot();rig.update(dt);if(rig.weapon)rig.weapon.visible=rig.armed;controls.update();renderer.render(scene,camera);}draw();
+addEventListener('resize',()=>{renderer.setSize(innerWidth,innerHeight);camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();});

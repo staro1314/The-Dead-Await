@@ -965,6 +965,32 @@ button:hover {
   background: var(--c);
   border: 1px solid rgba(255, 255, 255, 0.14);
 }
+.char.char-portrait .face {
+  grid-column: 1 / -1;
+  grid-row: auto;
+  position: relative;
+  width: 100%;
+  height: 150px;
+  overflow: hidden;
+  border-radius: 8px;
+  background: #262033;
+}
+.char-portrait .face img {
+  position: absolute;
+  width: 125%;
+  max-width: none;
+  height: auto;
+  left: -12%;
+  top: -7%;
+}
+.character-appearance {
+  grid-column: 1 / -1;
+  display: block;
+  margin-top: 8px;
+  font-size: 11px;
+  color: #d6b9ec;
+  line-height: 1.6;
+}
 .char .cn {
   font-size: 15px;
   font-weight: 700;

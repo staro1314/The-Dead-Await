@@ -107,7 +107,8 @@ export class Player {
     const sprint = (g.key("ShiftLeft") || g.key("ShiftRight")) && !condition?.exhausted;
     this.crouching = g.key("KeyC");
     this.model.scale.copy(this.standingScale);
-    if (this.crouching) this.model.scale.y *= 0.78;
+    if(this.rig.appearance)this.rig.setCrouch(this.crouching);
+    else if (this.crouching) this.model.scale.y *= 0.78;
     const inputLength = Math.hypot(mx, mz);
     if (inputLength > 1) {
       mx /= inputLength;

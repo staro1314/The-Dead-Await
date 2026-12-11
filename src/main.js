@@ -978,6 +978,13 @@ ROSTER.forEach((r) => {
   el.dataset.id = r.id;
   el.style.setProperty("--c", r.color);
   el.innerHTML = `<span class="face">${r.name[0]}</span><span class="cn">${r.name}</span><span class="ct">${r.sex} · ${r.title}</span><span class="cd">${r.desc}</span>`;
+  if(r.portrait) {
+    el.classList.add('char-portrait');
+    const face=el.querySelector('.face');
+    face.textContent='';
+    const image=document.createElement('img');image.src=r.portrait;image.alt=`${r.name} · ${r.appearance}`;face.append(image);
+    const appearance=document.createElement('span');appearance.className='character-appearance';appearance.textContent=r.appearance;el.append(appearance);
+  }
   el.addEventListener("click", () => {
     charId = r.id;
     localStorage.setItem("long-night-caravan-char", r.id);

@@ -15,7 +15,9 @@ export const ROSTER = [
     sex: "女",
     title: "前战地医护",
     desc: "冷静、手稳，倒下后恢复更快",
-    color: "#b58a5a",
+    color: "#b68bd8",
+    portrait: "assets/portraits/lis-reference.png",
+    appearance: "紫蔷薇长发 · 翠瞳 · 月星金饰",
   },
   {
     id: "sam",

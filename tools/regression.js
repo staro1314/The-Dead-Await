@@ -886,3 +886,44 @@ export async function runExpeditionRegression(app,onCheck=()=>{}) {
     g.paused=true;
   }
 }
+
+// Character-specific acceptance uses the actual player, weapon and rig from the
+// running game. It restores browser storage and does not autosave the fixture.
+export async function runLisRegression(app,onCheck=()=>{}) {
+  const g=app.game,key='long-night-caravan-expedition-v1',backup=localStorage.getItem(key),save=g.saveRun,checks=[];
+  const check=(name,ok)=>{checks.push({name,ok});onCheck({name,ok});if(!ok)throw Error(name);};
+  try {
+    g.saveRun=()=>false;g.startRun('lis');g.paused=true;g.enemies.clear();
+    const p=g.player,rig=p.rig,mesh=rig.appearance?.mesh;
+    check('Lis uses the new volumetric moonstar skin',mesh?.userData.appearance==='lis-moonstar-v2');
+    check('old human surface is replaced rather than drawn underneath',p.model.getObjectsByProperty('isSkinnedMesh',true).length===1);
+    check('hair skin armour face and ornaments have distinct materials',['Lis violet hair','Lis engraved gold','Lis reference calibrated face','Lis anatomical hands'].every(name=>mesh.material.some(m=>m.name===name)));
+    check('arms legs hands and feet use continuous anatomical triangles',mesh.userData.anatomy.triangles>1500&&mesh.userData.anatomy.handTriangles>100);
+    check('joints retain multi-bone anatomical blending',mesh.userData.anatomy.blendedVertices>500);
+    check('both hands retain three phalanges on all five fingers',rig.fingers.length===30);
+    check('hair has dedicated animated bones',rig.appearance.sway.length===24);
+    const ids=mesh.geometry.attributes.skinIndex,weights=mesh.geometry.attributes.skinWeight;
+    let validWeights=true;for(let i=0;i<weights.count;i++){let total=0;for(let j=0;j<4;j++){const w=weights.array[i*4+j],id=ids.array[i*4+j];validWeights&&=w>=0&&id<mesh.skeleton.bones.length;total+=w;}validWeights&&=Math.abs(total-1)<.0001;}
+    check('all custom vertices reference existing normalized bone weights',validWeights);
+    const actions=[['idle',()=>rig.move(0)],['walk',()=>rig.move(1.6)],['run',()=>rig.move(5.5)],['aim up',()=>rig.setAim(.65)],['aim down',()=>rig.setAim(-.65)],['shoot',()=>rig.shoot()],['reload',()=>rig.once('reload')],['crouch',()=>{rig.armed=false;rig.setCrouch(true);}],['seated driver',()=>{rig.armed=false;rig.pose('sit');}],['dragged',()=>rig.pose('drag')],['death',()=>rig.death()]];
+    for(const [name,act] of actions){rig.reset();rig.armed=true;act();let finite=true;for(let n=0;n<24;n++){rig.update(1/30);rig.root.updateMatrixWorld(true);mesh.skeleton.update();const v=rig.root.position.clone();for(let i=0;i<mesh.geometry.attributes.position.count;i+=199){mesh.getVertexPosition(i,v);finite&&=Number.isFinite(v.x+v.y+v.z)&&v.length()<8;}}check(`${name} custom skin stays finite throughout animation`,finite);await new Promise(requestAnimationFrame);}
+    rig.reset();rig.armed=true;rig.setAim(0);rig.move(0);rig.update(.1);
+    const spot=g.world.findSpot(18,25,6);check('character movement fixture has a clear spawn',!!spot);p.teleport(spot.x,spot.z);p.yaw=0;
+    const origin=p.pos.clone();g.setKey('KeyW',true);for(let i=0;i<12;i++)p.update(.02);g.setKey('KeyW',false);
+    check('new Lis moves through the real player controller',p.pos.distanceTo(origin)>.2&&rig.speed>0);
+    g.setKey('ShiftLeft',true);g.setKey('KeyW',true);for(let i=0;i<12;i++)p.update(.02);g._keys.clear();
+    check('sprint uses the running animation with the custom skin',p.speedNow>8&&rig.current==='run_neutral_01');
+    g.setKey('KeyC',true);p.update(.02);rig.update(.3);check('crouch bends actual leg joints without compressing body proportions',p.crouching&&p.model.scale.y===p.standingScale.y&&rig.crouchWeight>.9);g._keys.clear();p.update(.02);
+    g.setKey('Space',true);p.update(.04);g._keys.clear();check('jump carries the custom model above terrain',!p.grounded&&p.pos.y>g.world.height(p.pos.x,p.pos.z));
+    for(let i=0;i<50;i++)p.update(.02);check('landing restores the character to the ground',p.grounded&&Math.abs(p.pos.y-g.world.height(p.pos.x,p.pos.z))<.001);
+    check('actual reference rifle is equipped on Lis',!!rig.weapon&&rig.weapon.children.length>0);
+    const before=p.ammo;p.fireCd=0;g.playerShoot();check('actual gameplay shooting consumes a single round',p.ammo===before-1);
+    p.setView(true);check('first person hides the complete custom body',!p.model.visible);p.setView(false);check('third person restores the custom body',p.model.visible);
+    const cab=g.vehicle.cab();p.teleport(cab.x,cab.z);check('Lis can board the land convoy',g.vehicle.board()&&g.driving&&!p.model.visible);
+    g.vehicle.speed=0;check('Lis can leave the convoy without losing her mesh',g.vehicle.exit()&&!g.driving&&p.model.visible&&p.rig.appearance.mesh.parent===p.model);
+    let released=false;mesh.geometry.addEventListener('dispose',()=>released=true);g.startRun('sam');
+    check('replacing Lis releases her custom GPU geometry',released);
+    check('second female character retains her original model',!g.player.rig.appearance&&g.player.model.getObjectsByProperty('isSkinnedMesh',true).length===1);
+    g.startRun('lis');g.paused=true;return {checks};
+  } finally {g.saveRun=save;if(backup==null)localStorage.removeItem(key);else localStorage.setItem(key,backup);g.paused=true;}
+}
