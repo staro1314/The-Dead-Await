@@ -1,3 +1,4 @@
+import { commandCrew, navigation, renderExpeditionBrief } from "./expedition-controls.js";
 import * as THREE from "three";
 import { EffectComposer } from "three/examples/jsm/postprocessing/EffectComposer.js";
 import { RenderPass } from "three/examples/jsm/postprocessing/RenderPass.js";
@@ -411,10 +412,23 @@ const E = {};
 let rosterSig = "";
 function updateHUD() {
   const h = game.hud();
+  let guidance = document.getElementById("navigation-guidance");
+  if (!guidance) {
+    guidance = document.createElement("div");
+    guidance.id = "navigation-guidance";
+    guidance.style.cssText = "position:fixed;top:100px;left:50%;transform:translateX(-50%);background:#14201ee8;color:#eee;padding:10px 18px;border:1px solid #9aaf82;pointer-events:none;z-index:20;font-size:14px";
+    document.getElementById("hud").append(guidance);
+  }
+  const nav = navigation(game);
+  guidance.textContent = nav.name
+    ? `目的地：${nav.name} · ${Math.abs(nav.angle)<.25 ? "↑ 直行" : nav.angle>0 ? "← 左转" : "→ 右转"} · 距公路出口 ${Math.round(nav.distance)} 米 · T 集合 / Tab 队伍与地图`
+    : "Tab 地图与目的地 · T 集合 · E 上下车";
+  if (!document.pointerLockElement && playing && !paused)
+    guidance.textContent += " · 点击画面锁定鼠标 / 按住中键拖动视角";
   $("vehicle-status").classList.toggle("hidden", !game.driving);
   if (game.driving)
     $("vehicle-status").textContent =
-      `${Math.round(Math.abs(game.vehicle.speed) * 3.6)} km/h · 油箱 ${game.vehicle.tank.toFixed(1)} / ${game.vehicle.maxTank} L · 空格刹车 · E 下车 · R 加油 · Tab 迁徙`;
+      `${game.vehicle.active.label} · ${Math.round(Math.abs(game.vehicle.speed) * 3.6)} km/h · 油箱 ${game.vehicle.tank.toFixed(1)} / ${game.vehicle.maxTank} L · 空格刹车 · E 下车 · R 加油 · K 队友跟随`;
   set(E["day-label"], `第 ${h.day} 天`);
   set(E["stage-label"], h.stage);
   const mm = Math.floor(h.timeLeft / 60),
@@ -488,8 +502,10 @@ function updateHUD() {
       camp: "在营地",
       follow: "跟你走",
       wagon: "篷车里",
+      driver: "驾驶队友车",
       towagon: "回篷车",
       return: "跑回来",
+      down: "倒地 · 按 E 救援",
       snatched: "被掳走！",
       lost: "已失去",
       stationed: "留守外地据点",
@@ -505,7 +521,7 @@ function updateHUD() {
       "#9a8a98",
     ];
     $("roster").innerHTML =
-      `<h4>车上的幸存者 · ${h.survivors.filter((s) => s.state !== "lost").length} 人</h4>` +
+      `<h4>幸存者队伍 · ${h.survivors.filter((s) => s.state !== "lost").length} 人</h4>` +
       h.survivors
         .map(
           (s, i) =>
@@ -725,6 +741,7 @@ function openDawn(d) {
       });
     up.appendChild(el);
   });
+  renderExpeditionBrief(game, $("dawn-stats").parentElement);
   const rc = $("route-cards");
   rc.innerHTML = "";
   const routes = journeyOpen
@@ -734,7 +751,7 @@ function openDawn(d) {
         {
           type: "rest",
           name: "原地休整",
-          desc: `不耗汽油，就地再守一夜（敌人 ×${(d.nightMul * 1.35).toFixed(2)}）。补充 24 废铁，白天只有 45 秒。`,
+          desc: `不耗汽油，就地再守一夜（敌人 ×${(d.nightMul * 1.35).toFixed(2)}）。补充 24 废铁，白昼休整 30 分钟。`,
           fuel: 0,
           ok: true,
         },
@@ -743,10 +760,13 @@ function openDawn(d) {
     const el = document.createElement("div");
     el.className = "card" + (r.ok ? "" : " off");
     el.innerHTML = `<div class="ico">${r.type === "gas" ? "⛽" : r.type === "valley" ? "⛰" : r.type === "hospital" ? "✚" : r.type === "forest" ? "枯" : r.type === "rest" ? "⌂" : "◔"}</div>
-      <div><div class="t">${r.name}</div><div class="d">${r.desc}</div></div><div class="r">${r.fuel ? `汽油 <b>${r.fuel}</b>` : "免费"}</div>`;
+      <div><div class="t">${r.name}</div><div class="d">${r.desc}</div></div><div class="r">${journeyOpen ? "设为目的地" : r.fuel ? `汽油 <b>${r.fuel}</b>` : "免费"}</div>`;
     if (r.ok)
       el.addEventListener("click", () => {
-        if (!game.travel(r.type, journeyOpen)) return;
+        if (journeyOpen) {
+          game.destination = r.type;
+          game.toast(`已设置目的地：${r.name} · 沿公路导航驶出本区 · T 召集队伍`);
+        } else if (!game.travel(r.type, false)) return;
         $("dawn-screen").classList.add("hidden");
         journeyOpen = false;
         paused = false;
@@ -992,7 +1012,7 @@ let lockable = true,
   mouseY = 0;
 function lock() {
   if (!(playing && !paused && !game.player.dead)) return;
-  if (!lockable) return;
+  lockable = true;
   try {
     const r = canvas.requestPointerLock();
     lockTried = performance.now();
@@ -1016,7 +1036,7 @@ setTimeout(function check() {
   setTimeout(check, 400);
 }, 1000);
 const canLook = () =>
-  playing && !paused && (document.pointerLockElement === canvas || !lockable);
+  playing && !paused && document.pointerLockElement === canvas;
 function unlock() {
   if (document.pointerLockElement) document.exitPointerLock();
 }
@@ -1047,12 +1067,16 @@ function resumeGame() {
   lock();
 }
 
-canvas.addEventListener("click", () => lock());
+canvas.addEventListener("click", () => { if (document.pointerLockElement !== canvas) lock(); });
+canvas.addEventListener("pointerdown", (event) => {
+  if (event.button === 1) { event.preventDefault(); canvas.setPointerCapture(event.pointerId); }
+});
+canvas.addEventListener("auxclick", event => event.preventDefault());
 document.addEventListener("mousemove", (e) => {
   mouseX = e.clientX;
   mouseY = e.clientY;
-  if (!canLook()) return;
-  if (!document.pointerLockElement && e.buttons) return; // 降级模式：按住拖动不转视角（仍可射击）
+  if (!canLook() && !(playing && !paused && (e.buttons & 4))) return;
+  if (!document.pointerLockElement && !(e.buttons & 4)) return; // 降级模式：按住拖动不转视角（仍可射击）
   game.player.look(e.movementX || 0, e.movementY || 0);
 });
 addEventListener(
@@ -1075,7 +1099,7 @@ function releaseControls() {
   }
 }
 const canFight = () =>
-  canLook() &&
+  playing && !paused &&
   !game.driving &&
   !game.player.dead &&
   ["day", "dusk", "night"].includes(game.phase);
@@ -1105,6 +1129,8 @@ document.addEventListener("visibilitychange", () => {
 });
 document.addEventListener("keydown", (e) => {
   if (!playing) return;
+  if (["Space", "KeyW", "KeyA", "KeyS", "KeyD"].includes(e.code))
+    e.preventDefault();
   if ((e.code === "Escape" || e.code === "KeyP") && storageOpen) {
     e.preventDefault();
     $("storage-close").click();
@@ -1137,10 +1163,6 @@ document.addEventListener("keydown", (e) => {
       game.paused = false;
       lock();
     } else if (!paused) {
-      if (!game.driving) {
-        toast("先上车，再查看迁徙和车队改装");
-        return;
-      }
       openDawn(game.journeyData());
     }
     return;
@@ -1172,6 +1194,14 @@ document.addEventListener("keydown", (e) => {
   if (paused) return;
   if (e.repeat) return;
   game.setKey(e.code, true);
+  if (e.code === "KeyT") {
+    commandCrew(game, "follow");
+    return;
+  }
+  if (e.code === "KeyK") {
+    game.vehicle.toggleEscort();
+    return;
+  }
   const n = [
     "Digit1",
     "Digit2",
@@ -1273,6 +1303,10 @@ function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   if (playing && !paused) {
+    const lookX = (game.key("ArrowLeft") ? 1 : 0) - (game.key("ArrowRight") ? 1 : 0);
+    const lookY = (game.key("ArrowUp") ? 1 : 0) - (game.key("ArrowDown") ? 1 : 0);
+    game.player.yaw += lookX * dt * 1.8;
+    game.player.pitch = clamp(game.player.pitch + lookY * dt, -1.2, 1.2);
     game.update(dt);
     if (!["day", "dusk", "night"].includes(game.phase) || game.player.dead)
       releaseControls();
@@ -1280,14 +1314,7 @@ function animate() {
   }
   const k = game ? updateAtmosphere(dt) : 0;
   if (!paused) updateRigs(playing ? dt : dt);
-  // 降级模式：鼠标贴屏幕左右边缘时持续转向
-  if (playing && !paused && !document.pointerLockElement) {
-    const m = 14,
-      rate = 2.4 * dt;
-    if (mouseX < m) game.player.yaw += rate;
-    else if (mouseX > innerWidth - m) game.player.yaw -= rate;
-    canvas.style.cursor = "none";
-  } else canvas.style.cursor = "";
+  canvas.style.cursor = document.pointerLockElement === canvas ? "none" : "crosshair";
   // 篝火火星
   if (game && !game.driving && game.lightAnchors && Math.random() < 0.6) {
     const L = game.lightAnchors.fire;

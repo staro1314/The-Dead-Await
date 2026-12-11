@@ -8,6 +8,7 @@ export class Player {
     this.game = game;
     this.rig = new Rig(charId, { armed: true });
     this.model = this.rig.root;
+    this.standingScale = this.model.scale.clone();
     game.scene.add(this.model);
     this.firstPerson = false;
     this.zoom = 2.8;
@@ -37,17 +38,22 @@ export class Player {
     this.camDir = V3(0, 0, 1);
     this.fov = 62;
     this.spread = 0;
+    this.crouching = false;
+    this.grounded = true;
+    this.jumpVelocity = 0;
+    this.spaceWasDown = false;
   }
 
   get magSize() {
     return 30 + this.game.upg.reload * 6;
   }
   get eye() {
-    if (!this.firstPerson) return V3(this.pos.x, this.pos.y + 1.56, this.pos.z);
+    if (!this.firstPerson)
+      return V3(this.pos.x, this.pos.y + (this.crouching ? 1.08 : 1.56), this.pos.z);
     // 第一人称：机位放在持枪一侧的肩后，枪身落在画面右下
     return V3(
       this.pos.x - Math.cos(this.yaw) * 0.17,
-      this.pos.y + 1.59,
+      this.pos.y + (this.crouching ? 1.08 : 1.59),
       this.pos.z + Math.sin(this.yaw) * 0.17,
     );
   }
@@ -98,13 +104,28 @@ export class Player {
     if (g.key("KeyD")) mx += 1;
     if (g.key("KeyA")) mx -= 1;
     const sprint = g.key("ShiftLeft") || g.key("ShiftRight");
+    this.crouching = g.key("KeyC");
+    this.model.scale.copy(this.standingScale);
+    if (this.crouching) this.model.scale.y *= 0.78;
+    const inputLength = Math.hypot(mx, mz);
+    if (inputLength > 1) {
+      mx /= inputLength;
+      mz /= inputLength;
+    }
     const agile = 1 + 0.1 * g.upg.agile;
-    const speed = (this.aim ? 3.2 : sprint && mz > 0 ? 8.2 : 5.1) * agile;
+    const speed =
+      (this.crouching
+        ? 2.4
+        : this.aim
+          ? 3.2
+          : sprint && mz > 0
+            ? 10.2
+            : 6.2) * agile;
     const sy = Math.sin(this.yaw),
       cy = Math.cos(this.yaw);
     const tx = (sy * mz - cy * mx) * speed,
       tz = (cy * mz + sy * mx) * speed;
-    const k = Math.min(1, dt * 11);
+    const k = Math.min(1, dt * 15);
     this.vel.x = lerp(this.vel.x, tx, k);
     this.vel.z = lerp(this.vel.z, tz, k);
     const nx = this.pos.x + this.vel.x * dt,
@@ -115,7 +136,22 @@ export class Player {
     if (r.blocked) {
       this.vel.multiplyScalar(0.4);
     }
-    this.pos.y = W.height(this.pos.x, this.pos.z);
+    const ground = W.height(this.pos.x, this.pos.z);
+    const spaceDown = g.key("Space");
+    if (spaceDown && !this.spaceWasDown && this.grounded && !this.crouching) {
+      this.jumpVelocity = 7.8;
+      this.grounded = false;
+    }
+    this.spaceWasDown = spaceDown;
+    if (!this.grounded) {
+      this.jumpVelocity -= 22 * dt;
+      this.pos.y += this.jumpVelocity * dt;
+      if (this.pos.y <= ground) {
+        this.pos.y = ground;
+        this.jumpVelocity = 0;
+        this.grounded = true;
+      }
+    } else this.pos.y = ground;
     this.speedNow = Math.hypot(this.vel.x, this.vel.z);
 
     // —— 模型与动画 ——
@@ -127,7 +163,7 @@ export class Player {
     this.bob += dt * this.speedNow * (sprint ? 1.9 : 2.6);
     this.spread = lerp(
       this.spread,
-      this.aim ? 0.003 : 0.011 + mv * 0.012,
+      this.crouching ? 0.0025 : this.aim ? 0.003 : 0.011 + mv * 0.012,
       Math.min(1, dt * 8),
     );
 

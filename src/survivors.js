@@ -162,7 +162,10 @@ export class Survivors {
 
   join(def, x, z, follow = true) {
     const g = this.game;
-    const rig = new Rig(kindOf(def.id), { scale: def.look.scale || 1 }),
+    const rig = new Rig(kindOf(def.id), {
+        scale: def.look.scale || 1,
+        armed: true,
+      }),
       mesh = rig.root;
     mesh.position.set(x, g.world ? g.world.height(x, z) : 0, z);
     g.scene.add(mesh);
@@ -175,6 +178,14 @@ export class Survivors {
       phase: rand(6),
       wanderT: 0,
       tgt: null,
+      hp: 100,
+      maxHp: 100,
+      ammo: 30,
+      reserve: 90,
+      shotCd: rand(0.2, 0.8),
+      reloadT: 0,
+      downT: 0,
+      driverVehicle: null,
     };
     this.list.push(s);
     return s;
@@ -188,7 +199,7 @@ export class Survivors {
     const g = this.game,
       c = g.campPos;
     for (const s of this.list) {
-      if (s.state === "lost") continue;
+      if (["lost", "down", "snatched"].includes(s.state)) continue;
       if (s.region && s.region !== "convoy" && s.region !== g.stageType) {
         s.mesh.visible = false;
         continue;
@@ -209,11 +220,13 @@ export class Survivors {
       if (s.state === "camp" || s.state === "follow" || s.state === "return")
         s.state = "towagon";
   }
-  snatch() {
+  snatch(origin = null, range = 3) {
     const ok = this.list.filter(
       (s) =>
         s.region === this.game.stageType &&
-        ["camp", "towagon", "return", "follow", "wagon"].includes(s.state),
+        ["camp", "towagon", "return", "follow", "hold"].includes(s.state) &&
+        s.mesh.visible &&
+        (!origin || dist2(origin.x, origin.z, s.mesh.position.x, s.mesh.position.z) <= range),
     );
     if (!ok.length) return null;
     const s = ok[Math.floor(Math.random() * ok.length)];
@@ -233,6 +246,98 @@ export class Survivors {
     this.game.onSurvivorLost(s);
   }
 
+  damage(s, amount) {
+    if (!s || ["lost", "down", "wagon", "snatched"].includes(s.state))
+      return;
+    s.hp = Math.max(0, s.hp - amount);
+    if (s.hp > 0) return;
+    s.state = "down";
+    s.downT = 35;
+    s.tgt = null;
+    s.mesh.visible = true;
+    s.mesh.rotation.z = Math.PI / 2;
+    s.rig.move(0);
+    this.game.ui.alert(`${s.def.name} 被击倒了！靠近后按 E 救援。`);
+  }
+
+  revive(s) {
+    if (!s || s.state !== "down") return false;
+    s.state = "return";
+    s.hp = Math.max(40, Math.ceil(s.maxHp * 0.4));
+    s.downT = 0;
+    s.mesh.rotation.z = 0;
+    s.mesh.visible = true;
+    this.game.toast(`${s.def.name} 恢复行动，正在返回队伍`);
+    return true;
+  }
+
+  nearestThreat(s) {
+    const g = this.game,
+      pos = s.mesh.position;
+    let best = null,
+      bestDistance = 22;
+    for (const e of g.enemies.list) {
+      if (
+        e.dead ||
+        (e.factionId && e.neutral) ||
+        e.type === "bloom" ||
+        e.flee
+      )
+        continue;
+      const enemyPos = e.mesh.position,
+        distance = dist2(pos.x, pos.z, enemyPos.x, enemyPos.z);
+      if (distance >= bestDistance) continue;
+      const visible = g.factions.visible(
+        { x: pos.x, y: pos.y + 1.25, z: pos.z },
+        { x: enemyPos.x, y: enemyPos.y + 1.1, z: enemyPos.z },
+      );
+      if (!visible) continue;
+      best = e;
+      bestDistance = distance;
+    }
+    return best ? { enemy: best, distance: bestDistance } : null;
+  }
+
+  defend(s, threat, dt) {
+    const g = this.game,
+      e = threat.enemy,
+      pos = s.mesh.position,
+      target = e.mesh.position;
+    s.shotCd = Math.max(0, s.shotCd - dt);
+    s.rig.move(0);
+    s.rig.setAim(0, 1);
+    s.mesh.rotation.y = Math.atan2(target.x - pos.x, target.z - pos.z);
+
+    if (s.ammo <= 0) {
+      if (s.reserve > 0) {
+        if (s.reloadT <= 0) {
+          s.reloadT = 1.2;
+          return;
+        }
+        s.reloadT = Math.max(0, s.reloadT - dt);
+        if (s.reloadT <= 0) {
+          const rounds = Math.min(30, s.reserve);
+          s.ammo = rounds;
+          s.reserve -= rounds;
+        }
+      }
+      return;
+    }
+    if (s.ammo <= 0 || s.shotCd > 0) return;
+
+    const origin = s.rig.muzzleWorld?.(),
+      impact = target.clone();
+    impact.y += 1.05;
+    if (origin) {
+      g.fx.tracer(origin, impact, 0xffd5a5, 0.65);
+      g.fx.muzzle(origin);
+    }
+    s.rig.shoot();
+    s.ammo--;
+    s.shotCd = s.def.trait === "sharpshooter" ? 0.72 : 1.08;
+    g.damageEnemy(e, s.def.trait === "sharpshooter" ? 30 : 21, "npc");
+  }
+
   update(dt) {
     const g = this.game,
       W = g.world,
@@ -241,12 +346,31 @@ export class Survivors {
     for (const s of this.list) {
       if (s.region && s.region !== "convoy" && s.region !== g.stageType)
         continue;
-      if (s.state === "lost" || s.state === "snatched" || s.state === "wagon")
+      if (["lost", "snatched", "wagon", "driver"].includes(s.state))
         continue;
       const m = s.mesh,
         pos = m.position;
+      if (s.state === "down") {
+        s.downT -= dt;
+        s.rig.move(0);
+        if (s.downT <= 0) this.lose(s);
+        continue;
+      }
+      const threat = this.nearestThreat(s),
+        lowHealth = s.hp < 30 || (s.ammo <= 0 && s.reserve <= 0),
+        distanceToPlayer = dist2(pos.x, pos.z, p.pos.x, p.pos.z),
+        retreating = lowHealth && threat && distanceToPlayer > 5;
       let speed = 0;
-      if (s.state === "camp") {
+      if (s.order === "board" && g.driving) {
+        const cab = g.vehicle.cab();
+        if (dist2(pos.x, pos.z, cab.x, cab.z) < 4 && Math.abs(g.vehicle.speed) < 1) {
+          s.state = "wagon"; s.region = "convoy"; s.mesh.visible = false;
+          continue;
+        }
+      }
+      if (threat && !retreating) {
+        this.defend(s, threat, dt);
+      } else if (s.state === "camp") {
         s.wanderT -= dt;
         if (s.wanderT <= 0) {
           s.wanderT = rand(2.5, 6);
@@ -262,18 +386,19 @@ export class Survivors {
           }
         }
       } else if (s.state === "follow") {
-        const d = dist2(pos.x, pos.z, p.pos.x, p.pos.z);
-        if (dist2(p.pos.x, p.pos.z, c.x, c.z) < 8) {
+        const follow = g.driving ? g.vehicle.cab() : p.pos;
+        const d = dist2(pos.x, pos.z, follow.x, follow.z);
+        if (!s.order && !s.tgt && dist2(p.pos.x, p.pos.z, c.x, c.z) < 8) {
           s.state = "camp";
           g.toast(`${s.def.name} 加入了车队 · ${s.def.desc}`);
           g.ui.sfx("upgrade");
         } else if (d > 2.4) {
-          s.tgt = { x: p.pos.x, z: p.pos.z };
-          speed = d > 8 ? 6.4 : 4.2;
+          s.tgt = { x: follow.x, z: follow.z };
+          speed = d > 8 ? 9.2 : 5.8;
         }
       } else if (s.state === "return") {
         s.tgt = { x: c.x, z: c.z };
-        speed = 5;
+        speed = 6.2;
         if (dist2(pos.x, pos.z, c.x, c.z) < 3) {
           if (g.phase === "night") {
             s.state = "towagon";
@@ -282,11 +407,15 @@ export class Survivors {
       } else if (s.state === "towagon") {
         const n = W.caravanNear(c.x, c.z);
         s.tgt = { x: n.x + (c.x - n.x) * 0.45, z: n.z + (c.z - n.z) * 0.45 };
-        speed = 3.4;
+        speed = 4.4;
         if (dist2(pos.x, pos.z, s.tgt.x, s.tgt.z) < 0.5) {
           s.state = "wagon";
           m.visible = false;
         }
+      }
+      if (retreating) {
+        s.tgt = { x: p.pos.x, z: p.pos.z };
+        speed = 7.6;
       }
       if (s.tgt && speed > 0) {
         const dx = s.tgt.x - pos.x,

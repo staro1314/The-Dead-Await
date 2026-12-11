@@ -1,40 +1,69 @@
 import * as THREE from "three";
 import { Rig } from "./characters.js";
 import { V3, G, M, put, rand, clamp, lerp, dist2 } from "./util.js";
-import { cellOf, cellCenter, MAP_R } from "./world.js";
+import { cellOf, cellCenter, GN, MAP_R } from "./world.js";
 import * as SFX from "./audio.js";
 import { CreatureRig } from "./creatures.js";
 
 export const ENEMY = {
-  walker: { name: "行尸", hp: 70, speed: 1.5, dmg: 10, hit: 1.0, build: 16 },
+  walker: {
+    name: "行尸",
+    hp: 58,
+    speed: 2.35,
+    dmg: 10,
+    hit: 0.82,
+    build: 16,
+    sense: 27,
+    headshotKill: true,
+  },
   runner: {
     name: "长肢潜猎者",
     hp: 110,
-    speed: 3.2,
+    speed: 4.25,
     dmg: 14,
-    hit: 1.2,
+    hit: 0.95,
     build: 10,
+    sense: 36,
   },
-  brute: { name: "重尸", hp: 430, speed: 1.15, dmg: 28, hit: 1.3, build: 95 },
+  brute: {
+    name: "重尸",
+    hp: 430,
+    speed: 1.65,
+    dmg: 28,
+    hit: 1.05,
+    build: 95,
+    sense: 30,
+  },
   bomber: {
     name: "胀尸",
-    hp: 60,
-    speed: 2.5,
+    hp: 54,
+    speed: 3.25,
     dmg: 0,
     hit: 0,
     build: 0,
     boom: true,
+    sense: 25,
+    headshotKill: true,
   },
   snatcher: {
     name: "掳掠者",
     hp: 260,
-    speed: 3.1,
+    speed: 4.0,
     dmg: 12,
     hit: 0.8,
     build: 0,
     turretResist: 0.8,
+    sense: 30,
   },
-  skitter: { name: "裂背兽", hp: 86, speed: 3.3, dmg: 12, hit: 0.9, build: 12 },
+  skitter: {
+    name: "裂背兽",
+    hp: 86,
+    speed: 4.5,
+    dmg: 12,
+    hit: 0.78,
+    build: 12,
+    sense: 32,
+  },
   bloom: { name: "潮囊寄主", hp: 180, speed: 0, dmg: 0, hit: 2, build: 0 },
   raider: {
     name: "持枪掠夺者",
@@ -103,6 +132,9 @@ export class Enemies {
       mode: "move",
       tgt: null,
       target: null,
+      humanTarget: null,
+      senseT: 0,
+      pounceCd: rand(0.8, 1.8),
       atkT: rand(0.3),
       pathT: rand(0.3),
       phase: rand(6),
@@ -156,6 +188,112 @@ export class Enemies {
     return e;
   }
 
+  humanPosition(target) {
+    if (!target) return null;
+    if (target.kind === "player") return target.actor.pos;
+    if (target.kind === "survivor" || target.kind === "human")
+      return target.actor?.mesh?.position || null;
+    return null;
+  }
+
+  targetAlive(target) {
+    if (!target?.actor) return false;
+    if (target.kind === "player")
+      return !target.actor.dead && !this.game.driving;
+    if (target.kind === "survivor")
+      return (
+        !["lost", "snatched", "wagon", "driver", "down"].includes(target.actor.state) &&
+        (!target.actor.region ||
+          target.actor.region === "convoy" ||
+          target.actor.region === this.game.stageType) &&
+        target.actor.hp > 0
+      );
+    return !target.actor.dead && target.actor.hp > 0;
+  }
+
+  chooseHumanTarget(e) {
+    if (e.flee || e.mode === "grab" || (e.neutral && e.factionId)) return null;
+    const g = this.game,
+      pos = e.mesh.position,
+      candidates = [];
+    if (!g.driving && !g.player.dead)
+      candidates.push({ kind: "player", actor: g.player });
+    for (const s of g.survivors.list) {
+      if (
+        ["lost", "snatched", "wagon", "driver", "down"].includes(s.state) ||
+        (s.region && s.region !== "convoy" && s.region !== g.stageType)
+      )
+        continue;
+      candidates.push({ kind: "survivor", actor: s });
+    }
+    if (!e.d.sense || e.d.sense > 0)
+      for (const other of this.list)
+        if (
+          other !== e &&
+          !other.dead &&
+          ["raider", "scavenger"].includes(other.type) &&
+          (!e.factionId || other.factionId !== e.factionId)
+        )
+          candidates.push({ kind: "human", actor: other });
+
+    const range = e.d.sense || 24;
+    let best = null,
+      score = range;
+    for (const candidate of candidates) {
+      if (!this.targetAlive(candidate)) continue;
+      const targetPos = this.humanPosition(candidate);
+      if (!targetPos) continue;
+      const distance = dist2(pos.x, pos.z, targetPos.x, targetPos.z);
+      const injured =
+        candidate.kind === "survivor" &&
+        candidate.actor.hp / candidate.actor.maxHp < 0.4;
+      const moving =
+        candidate.kind === "player" && g.player.speedNow > 5;
+      const nextScore =
+        distance -
+        (injured ? 2.5 : 0) -
+        (moving && e.type !== "walker" ? 3 : 0) -
+        (e.humanTarget?.actor === candidate.actor ? 3 : 0);
+      if (distance <= range && nextScore < score) {
+        best = candidate;
+        score = nextScore;
+      }
+    }
+    if (
+      best ||
+      !e.humanTarget ||
+      !this.targetAlive(e.humanTarget) ||
+      dist2(
+        pos.x,
+        pos.z,
+        this.humanPosition(e.humanTarget).x,
+        this.humanPosition(e.humanTarget).z,
+      ) > range * 1.4
+    )
+      return best;
+    return e.humanTarget;
+  }
+
+  updateHumanTarget(e, dt) {
+    e.senseT -= dt;
+    e.pounceCd = Math.max(0, (e.pounceCd || 0) - dt);
+    if (e.senseT > 0 || e.flee || e.mode === "grab") return;
+    e.senseT = e.type === "runner" || e.type === "skitter" ? 0.16 : 0.28;
+    const target = this.chooseHumanTarget(e);
+    if (!target) {
+      if (e.mode === "hunt") {
+        e.mode = "move";
+        e.humanTarget = null;
+        e.pathT = 0;
+      }
+      return;
+    }
+    e.mode = "hunt";
+    e.humanTarget = target;
+    const p = this.humanPosition(target);
+    e.tgt = { x: p.x, z: p.z };
+  }
+
   choose(e) {
     const g = this.game,
       p = e.mesh.position,
@@ -166,7 +304,7 @@ export class Enemies {
       return;
     }
     const [ci, cj] = cellOf(p.x, p.z);
-    if (ci < 0 || cj < 0 || ci >= 60 || cj >= 60) {
+    if (ci < 0 || cj < 0 || ci >= GN || cj >= GN) {
       e.mode = "direct";
       return;
     }
@@ -249,6 +387,7 @@ export class Enemies {
           .copy(g.camera.quaternion)
           .premultiply(e.mesh.quaternion.clone().invert());
       if (g.ecology.update(e, dt)) continue;
+      this.updateHumanTarget(e, dt);
 
       // —— 掳掠者：抓人 → 逃离 ——
       if (e.flee) {
@@ -283,7 +422,7 @@ export class Enemies {
       if (e.mode === "grab") {
         e.grabT -= dt;
         if (e.grabT <= 0) {
-          const s = g.survivors.snatch();
+          const s = g.survivors.snatch(pos, 3);
           if (s) {
             e.carried = s;
             e.flee = g.fleePoint(pos.x, pos.z);
@@ -299,11 +438,25 @@ export class Enemies {
         tz,
         arrive = 0.35;
       if (e.mode === "hunt") {
-        tx = e.tgt?.x ?? player.pos.x;
-        tz = e.tgt?.z ?? player.pos.z;
-        if (dist2(pos.x, pos.z, tx, tz) < 1.1) {
+        const targetPos = this.humanPosition(e.humanTarget);
+        if (!this.targetAlive(e.humanTarget) || !targetPos) {
+          e.mode = "move";
+          e.humanTarget = null;
           e.pathT = 0;
-          if (!e.factionId && e.type !== "skitter") e.mode = "move";
+          continue;
+        }
+        tx = targetPos.x;
+        tz = targetPos.z;
+        e.tgt = { x: tx, z: tz };
+        const distance = dist2(pos.x, pos.z, tx, tz);
+        if (
+          e.type === "runner" &&
+          distance > 2.8 &&
+          distance < 9 &&
+          e.pounceCd <= 0
+        ) {
+          e.lunge = 0.4;
+          e.pounceCd = 2.6;
         }
       } else if (e.roam) {
         // 白天游荡者：在原地徘徊，玩家靠近则追击
@@ -425,11 +578,7 @@ export class Enemies {
         }
       }
       let sp = e.speed;
-      if (
-        e.mode === "hunt" &&
-        !e.factionId &&
-        dd < (u.profile?.reach || 1.2) * 0.9
-      )
+      if (e.mode === "hunt" && dd < (u.profile?.reach || 1.2) * 0.9)
         sp = 0;
       if (e.meleeHoldUntil > g.time || u.hitUntil > u.t) sp = 0;
       if (e.lunge > 0) {
@@ -480,21 +629,24 @@ export class Enemies {
       );
 
       // Damage is committed at the visible strike frame, never at windup start.
-      const dp = dist2(pos.x, pos.z, player.pos.x, player.pos.z);
-      if (e.type === "bomber" && dp < 2.2 && !player.dead) {
+      const hunt = e.mode === "hunt" ? e.humanTarget : null,
+        targetPos = this.humanPosition(hunt),
+        dp = targetPos ? dist2(pos.x, pos.z, targetPos.x, targetPos.z) : Infinity;
+      if (e.type === "bomber" && dp < 2.2) {
         this.armBurst(e);
       } else if (
+        hunt &&
         dp < (u.profile?.reach || 1.05) &&
         e.d.dmg > 0 &&
-        !player.dead &&
         e.atkT <= 0 &&
         !u.busy()
       ) {
         e.atkT = e.d.hit;
+        const kind = hunt.kind === "player" ? "player" : "npc";
         this.commitStrike(
           e,
-          "player",
-          player,
+          kind,
+          hunt.actor,
           e.d.dmg * (1 + 0.18 * e.tier) * 0.9,
         );
       }
@@ -624,8 +776,11 @@ export class Enemies {
     if (kind === "building") g.damageBuilding(strike.target, strike.damage);
     else if (kind === "caravan" || (kind === "player" && g.driving))
       g.damageCaravan(strike.damage, pos);
-    else if (kind === "npc")
-      g.damageEnemy(strike.target, strike.damage, "mutant");
+    else if (kind === "npc") {
+      if (g.survivors.list.includes(strike.target))
+        g.survivors.damage(strike.target, strike.damage, e);
+      else g.damageEnemy(strike.target, strike.damage, "mutant");
+    }
     else if (!g.player.dead) g.player.damage(strike.damage, pos);
     if (e.type === "brute")
       g.fx.dust(

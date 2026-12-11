@@ -1224,3 +1224,11 @@ button.ghost {
   padding: 4px 8px;
   margin-top: 5px;
 }
+
+#navigation-guidance {max-width: min(520px, 43vw);font-size:12px !important;top:80px !important;text-align:center;}
+#expedition-brief {padding:16px;border:1px solid #738365;background:#1b2522;margin:12px 0;color:#e2dfce;}
+#expedition-brief p {line-height:1.7;}
+.crew-actions {display:flex;gap:12px;flex-wrap:wrap;}
+.crew-actions button {padding:10px 16px;background:#354b40;border:1px solid #9aa67e;color:#fff;cursor:pointer;}
+#time-text {font-size:22px;font-weight:700;font-variant-numeric:tabular-nums;color:#f4df99;}
+@media(max-width:800px){#navigation-guidance {top:132px !important;max-width:90vw;width:85vw;font-size:11px !important;}}

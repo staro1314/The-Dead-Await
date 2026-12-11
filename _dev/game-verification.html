@@ -70,10 +70,21 @@
     // Earlier playable fixtures used the normal ten-second autosave. Retain an
     // exact backup before repairing their impossible day-one timer.
     const saveKey = "long-night-caravan-expedition-v1";
+    // Recover the exact backup made by the obsolete day-one fixture repair
+    // when it encountered a legitimate version-2 long-cycle save.
+    try {
+      const backup = localStorage.getItem(saveKey + "-before-fixture-repair"),
+        data = JSON.parse(backup || "null"),
+        current = JSON.parse(localStorage.getItem(saveKey) || "null");
+      if (data?.timeScaleVersion === 2 && current?.timeScaleVersion === 2 &&
+          current.day === data.day && current.stageType === data.stageType &&
+          current.timeLeft === (current.phase === "night" ? 90 : current.phase === "day" ? 75 : 12))
+        localStorage.setItem(saveKey, backup);
+    } catch (error) { console.warn("长周期存档备份恢复：", error.message); }
     try {
       const previous = localStorage.getItem(saveKey),
         saved = JSON.parse(previous || "null");
-      if (saved?.day === 1 && saved.timeLeft > 600) {
+      if (saved?.day === 1 && saved.timeLeft > 600 && !saved.timeScaleVersion) {
         localStorage.setItem(saveKey + "-before-fixture-repair", previous);
         saved.timeLeft =
           saved.phase === "night" ? 90 : saved.phase === "day" ? 75 : 12;

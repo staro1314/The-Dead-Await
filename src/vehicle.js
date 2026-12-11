@@ -1,8 +1,10 @@
 import * as THREE from "three";
 import { clamp, lerp, wrapPI } from "./util.js";
+import { MAP_R } from "./world.js";
+import { makeSupportVehicle } from "./support-vehicles.js";
 
-// A truck and two constrained trailers, not a rigid rotating convoy sprite.
-// The road transform stays immutable; collision hulls follow the live vehicles.
+// The convoy truck and two field vehicles share one drive/fuel interface.
+// The selected vehicle is player-controlled; a survivor can drive one escort.
 export class Vehicle {
   constructor(game) {
     this.game = game;
@@ -11,6 +13,10 @@ export class Vehicle {
     this.maxTank = 60;
     this.gridTimer = 0;
     this.warnT = 0;
+    this.followMode = false;
+    this.escort = null;
+    this.pendingTransition = null;
+
     const root = game.caravan;
     root.updateMatrixWorld(true);
     this.bodies = root.userData.vehicles.map((part, i) => {
@@ -24,54 +30,181 @@ export class Vehicle {
         halfLength: i ? 2.2 : 3.9,
       };
     });
-    game.world.vehicleBodies = this.bodies;
+    this.primary = {
+      id: "convoy",
+      label: "迁徙卡车",
+      root,
+      bodies: this.bodies,
+      speed: 0,
+      tank: 45,
+      maxTank: 60,
+      maxSpeed: 12,
+      length: 3.9,
+      width: 1.3,
+    };
+    this.fleet = [this.primary];
+    this.active = this.primary;
+    this.spawnSupportVehicles();
+    this.refreshBodies();
   }
-  cab() {
-    const b = this.bodies[0];
+
+  spawnSupportVehicles() {
+    const g = this.game,
+      specs = [
+        { id: "ranger-pickup", label: "巡逻皮卡", tank: 48, maxSpeed: 14 },
+        { id: "rescue-van", label: "救援面包车", tank: 55, maxSpeed: 12 },
+      ];
+    for (let i = 0; i < specs.length; i++) {
+      const spec = specs[i],
+        point = this.supportParkingSpot(i);
+      const fallback = {
+        x: g.world.caravanPos.x + g.world.cA * (i ? -7 : 8),
+        z: g.world.caravanPos.z - g.world.sA * (i ? -7 : 8),
+        y: 0,
+      };
+      const p = point || fallback;
+      p.y = g.world.height(p.x, p.z);
+      const root = makeSupportVehicle(spec.id, p, g.world.roadA);
+      g.scene.add(root);
+      const body = {
+        x: p.x,
+        y: p.y,
+        z: p.z,
+        yaw: g.world.roadA,
+        halfWidth: 1.0,
+        halfLength: spec.id === "rescue-van" ? 2.0 : 1.9,
+      };
+      this.fleet.push({
+        ...spec,
+        root,
+        bodies: [body],
+        speed: 0,
+        tank: spec.tank,
+        maxTank: spec.tank,
+        length: body.halfLength,
+        width: body.halfWidth,
+        driver: null,
+      });
+    }
+  }
+
+  refreshBodies() {
+    this.game.world.vehicleBodies = this.fleet.flatMap((v) => v.bodies);
+  }
+
+  supportParkingSpot(index) {
+    const W = this.game.world;
+    for (let attempt = 0; attempt < 150; attempt++) {
+      const p = W.findSpot(16 + index * 5, 38, 4.4, 10);
+      if (!p || W.roadDist(p.x, p.z) < 7) continue;
+      if (W.type === "river" && Math.abs(p.z + 25) < 8) continue;
+      if (this.fleet.some(v => v.bodies.some(b =>
+        Math.hypot(p.x-b.x,p.z-b.z) < (b.halfLength || 4) + 5))) continue;
+      return p;
+    }
+    return null;
+  }
+
+  dispose() {
+    for (const vehicle of this.fleet) {
+      if (vehicle === this.primary) continue;
+      this.game.scene.remove(vehicle.root);
+      vehicle.root.userData.dispose?.();
+    }
+    this.fleet = this.primary ? [this.primary] : [];
+    this.escort = null;
+    this.followMode = false;
+    this.refreshBodies();
+  }
+
+  vehicleCab(vehicle) {
+    const b = vehicle.bodies[0];
     return new THREE.Vector3(
-      b.x - Math.sin(b.yaw) * 1.3,
+      b.x - Math.sin(b.yaw) * (vehicle === this.primary ? 1.3 : 1.05),
       b.y + 1,
-      b.z - Math.cos(b.yaw) * 1.3,
+      b.z - Math.cos(b.yaw) * (vehicle === this.primary ? 1.3 : 1.05),
     );
   }
-  near() {
-    const p = this.game.player.pos,
-      c = this.cab();
-    return Math.hypot(p.x - c.x, p.z - c.z) < 4;
+
+  cab(vehicle = this.active) {
+    return this.vehicleCab(vehicle || this.primary);
   }
-  board() {
-    const g = this.game;
-    if (g.player.dead || !this.near()) return false;
+
+  nearVehicle() {
+    const p = this.game.player.pos;
+    let best = null,
+      bestDistance = 4;
+    for (const vehicle of this.fleet) {
+      const c = this.vehicleCab(vehicle),
+        distance = Math.hypot(p.x - c.x, p.z - c.z);
+      if (distance < bestDistance) {
+        best = vehicle;
+        bestDistance = distance;
+      }
+    }
+    return best;
+  }
+
+  near() {
+    return !!this.nearVehicle();
+  }
+
+  board(keepKeys = false) {
+    const g = this.game,
+      selected = this.nearVehicle();
+    if (g.player.dead || !selected) return false;
+    if (this.escort === selected) this.releaseEscort();
+    this.active = selected;
+    this.speed = selected.speed;
+    this.tank = selected.tank;
+    this.maxTank = selected.maxTank;
     g.driving = true;
     g.resting = null;
     g.selectBuild(null);
-    g._keys.clear();
+    if (!keepKeys) g._keys.clear();
     g.player.aim = false;
     g.player.model.visible = false;
     g.camp.visible = false;
+
+    const b = selected.bodies[0];
+    const waiting = g.survivors.list.filter(s => s.region === g.stageType &&
+      !["lost", "snatched", "down", "driver", "wagon"].includes(s.state) &&
+      Math.hypot(s.mesh.position.x-b.x,s.mesh.position.z-b.z)>=26);
+    if (waiting.length) g.ui.alert(`${waiting.length} 名队友尚未上车，T 召集后停车等待；远处队友会留在本区。`);
+    const boarded = [];
     for (const s of g.survivors.list)
       if (
         (!s.region || s.region === g.stageType || s.region === "convoy") &&
-        !["lost", "snatched"].includes(s.state) &&
-        Math.hypot(
-          s.mesh.position.x - this.bodies[0].x,
-          s.mesh.position.z - this.bodies[0].z,
-        ) < 15
+        !["lost", "snatched", "down"].includes(s.state) &&
+        Math.hypot(s.mesh.position.x - b.x, s.mesh.position.z - b.z) < 26
       ) {
         s.state = "wagon";
         s.region = "convoy";
         s.mesh.visible = false;
+        boarded.push(s);
       }
-    g.toast("已上车 · WASD 驾驶 · 空格刹车 · E 下车 · R 加油 · Tab 地图");
+    this.followMode = true;
+    const escort = this.fleet.find(
+      (v) => v !== selected && v !== this.primary,
+    );
+    if (escort && boarded.length) this.assignEscort(escort, boarded[0]);
+    this.refreshBodies();
+    g.toast(
+      `${selected.label} · WASD 驾驶 · 空格刹车 · E 下车 · R 加油 · K 停放/召回队友车`,
+    );
     return true;
   }
+
   exit() {
-    const g = this.game;
+    const g = this.game,
+      vehicle = this.active || this.primary;
     if (Math.abs(this.speed) > 1) {
       g.toast("先刹停车辆再下车");
       return false;
     }
-    const b = this.bodies[0];
+    vehicle.speed = this.speed;
+    vehicle.tank = this.tank;
+    const b = vehicle.bodies[0];
     let spot = null;
     for (const side of [-1, 1])
       for (const z of [-1.2, 0, 2]) {
@@ -86,6 +219,7 @@ export class Vehicle {
       g.toast("两侧被挡住了，换个位置停车");
       return false;
     }
+
     g.driving = false;
     g._keys.clear();
     g.player.model.visible = !g.player.firstPerson;
@@ -110,20 +244,90 @@ export class Vehicle {
           b.yaw,
         ),
       );
-    for (const s of g.survivors.list)
-      if (s.state === "wagon" && s.region === "convoy") {
-        s.state = "camp";
-        s.region = g.stageType;
-        s.mesh.visible = true;
-        s.mesh.position.set(
-          g.campPos.x + Math.random() * 2 - 1,
-          g.campPos.y,
-          g.campPos.z + Math.random() * 2 - 1,
-        );
-      }
+    for (let i = 0; i < g.survivors.list.length; i++) {
+      const s = g.survivors.list[i];
+      if (s.state !== "wagon" || s.region !== "convoy") continue;
+      s.state = "follow";
+      s.region = g.stageType;
+      s.mesh.visible = true;
+      const angle = (i / Math.max(1, g.survivors.list.length)) * Math.PI * 2;
+      s.mesh.position.set(
+        g.campPos.x + Math.cos(angle) * 2.1,
+        g.world.height(g.campPos.x + Math.cos(angle) * 2.1, g.campPos.z + Math.sin(angle) * 2.1),
+        g.campPos.z + Math.sin(angle) * 2.1,
+      );
+    }
+    this.active = this.primary;
+    this.speed = this.primary.speed;
+    this.tank = this.primary.tank;
+    this.maxTank = this.primary.maxTank;
     g.rebuildLights();
     return true;
   }
+
+  assignEscort(vehicle, survivor) {
+    if (!vehicle || !survivor || vehicle === this.active) return false;
+    if (this.escort && this.escort !== vehicle) this.releaseEscort();
+    vehicle.driver = survivor;
+    survivor.driverVehicle = vehicle.id;
+    survivor.state = "driver";
+    survivor.region = "convoy";
+    survivor.mesh.visible = false;
+    this.escort = vehicle;
+    return true;
+  }
+
+  releaseEscort() {
+    const g = this.game,
+      v = this.escort,
+      s = v?.driver;
+    if (!v || !s) {
+      this.escort = null;
+      this.followMode = false;
+      return;
+    }
+    const b = v.bodies[0];
+    s.driverVehicle = null;
+    s.state = "follow";
+    s.region = g.stageType;
+    s.mesh.visible = true;
+    s.mesh.position.set(
+      b.x + Math.cos(b.yaw) * 1.8,
+      g.world.height(b.x + Math.cos(b.yaw) * 1.8, b.z - Math.sin(b.yaw) * 1.8),
+      b.z - Math.sin(b.yaw) * 1.8,
+    );
+    v.driver = null;
+    v.speed = 0;
+    this.escort = null;
+    this.followMode = false;
+  }
+
+  toggleEscort() {
+    const g = this.game;
+    if (this.followMode) {
+      this.releaseEscort();
+      g.toast("队友车辆已停放，司机下车跟队");
+      return false;
+    }
+    const vehicle = this.fleet.find(
+      (v) => v !== this.active && v !== this.primary,
+    );
+    const driver = g.survivors.list.find(
+      (s) =>
+        ["wagon", "camp", "follow", "return"].includes(s.state) &&
+        [g.stageType, "convoy"].includes(s.region) &&
+        s.state !== "lost" &&
+        !s.driverVehicle,
+    );
+    if (!vehicle || !driver || !this.assignEscort(vehicle, driver)) {
+      g.toast("附近没有空闲车辆或能驾驶的队友");
+      return false;
+    }
+    this.followMode = true;
+    g.toast(`${driver.def.name} 驾驶${vehicle.label}跟随车队`);
+    return true;
+  }
+
   refuel() {
     const g = this.game;
     if (Math.abs(this.speed) > 0.5) {
@@ -140,55 +344,121 @@ export class Vehicle {
     }
     g.res.gas--;
     this.tank = Math.min(this.maxTank, this.tank + 25);
-    g.toast("已加注 25 升汽油");
+    this.active.tank = this.tank;
+    g.toast(`已为${this.active.label}加注 25 升汽油`);
   }
-  blocked(x, z, yaw, halfLength = 3.6) {
+
+  blocked(x, z, yaw, halfLength = 3.6, halfWidth = 1.1, vehicle = this.active) {
     const g = this.game,
-      W = g.world;
-    for (const lx of [-1.1, 0, 1.1])
+      W = g.world,
+      own = new Set(vehicle?.bodies || []);
+    for (const lx of [-halfWidth, 0, halfWidth])
       for (const lz of [-halfLength, 0, halfLength - 0.3]) {
         const wx = x + Math.cos(yaw) * lx + Math.sin(yaw) * lz,
           wz = z - Math.sin(yaw) * lx + Math.cos(yaw) * lz;
-        if (Math.abs(wx) > 57 || Math.abs(wz) > 57) return true;
-        if (W.isWater?.(wx, wz)) return true;
+        if (W.isWater?.(wx, wz)) { this.blockReason = "水域不可通行"; return true; }
         if (
           Math.abs(W.height(wx + 1, wz) - W.height(wx, wz)) > 0.85 ||
           Math.abs(W.height(wx, wz + 1) - W.height(wx, wz)) > 0.85
         )
-          return true;
+          { this.blockReason = "坡度过陡"; return true; }
         for (const c of W.colliders)
-          if (Math.hypot(wx - c.x, wz - c.z) < c.r + 0.35) return true;
+          if (Math.hypot(wx - c.x, wz - c.z) < c.r + 0.35) {
+            this.blockReason = "静态障碍挡路";
+            return true;
+          }
+        for (const body of W.vehicleBodies || []) {
+          if (own.has(body)) continue;
+          const dx = wx - body.x,
+            dz = wz - body.z,
+            c = Math.cos(body.yaw),
+            s = Math.sin(body.yaw),
+            localX = dx * c - dz * s,
+            localZ = dx * s + dz * c;
+          if (
+            Math.abs(localX) < (body.halfWidth || 1.1) + 0.28 &&
+            Math.abs(localZ) < (body.halfLength || 2) + 0.28
+          )
+            {
+              const owner = this.fleet.find(v => v.bodies.includes(body));
+              this.blockReason = `${owner?.label || "其他车辆"}挡路`;
+              return true;
+            }
+        }
         for (const b of g.buildings)
           if (
             b.def.block &&
             Math.abs(wx - b.x) < 1.2 &&
             Math.abs(wz - b.z) < 1.2
           )
-            return true;
+            { this.blockReason = "建筑挡路"; return true; }
       }
     return false;
   }
-  applyTransforms() {
+
+  applyTransforms(vehicle = this.primary) {
     const g = this.game,
-      b = this.bodies[0],
-      root = g.caravan;
-    root.position.set(b.x, b.y, b.z);
-    root.rotation.y = b.yaw;
-    root.updateMatrixWorld(true);
-    this.bodies.slice(1).forEach((v, i) => {
-      const part = root.userData.vehicles[i + 1];
-      part.position.copy(root.worldToLocal(new THREE.Vector3(v.x, v.y, v.z)));
-      part.rotation.y = wrapPI(v.yaw - b.yaw);
-    });
-    g.world.caravanPos.set(b.x, b.y, b.z);
-    if (g.lightAnchors)
-      root.userData.lantern.getWorldPosition(g.lightAnchors.lantern);
+      b = vehicle.bodies[0],
+      root = vehicle.root;
+    if (vehicle === this.primary) {
+      root.position.set(b.x, b.y, b.z);
+      root.rotation.y = b.yaw;
+      root.updateMatrixWorld(true);
+      vehicle.bodies.slice(1).forEach((v, i) => {
+        const part = root.userData.vehicles[i + 1];
+        part.position.copy(root.worldToLocal(new THREE.Vector3(v.x, v.y, v.z)));
+        part.rotation.y = wrapPI(v.yaw - b.yaw);
+      });
+      g.world.caravanPos.set(b.x, b.y, b.z);
+      if (g.lightAnchors)
+        root.userData.lantern.getWorldPosition(g.lightAnchors.lantern);
+    } else {
+      root.position.set(b.x, b.y, b.z);
+      root.rotation.y = b.yaw;
+    }
+    this.refreshBodies();
   }
+
+  setRoadEntry(transit) {
+    const g = this.game,
+      vehicle = this.fleet.find((v) => v.id === transit.vehicleId) || this.primary,
+      b = vehicle.bodies[0],
+      yaw = g.world.roadA,
+      direction = Math.sign(transit.speed || 1),
+      forwardX = -Math.sin(yaw),
+      forwardZ = -Math.cos(yaw),
+      radius = MAP_R - 13;
+    this.active = vehicle;
+    this.maxTank = vehicle.maxTank;
+    this.speed = Math.sign(transit.speed || 1) * Math.min(5.5, Math.abs(transit.speed));
+    this.tank = clamp(transit.tank ?? vehicle.tank, 0, vehicle.maxTank);
+    vehicle.speed = this.speed;
+    vehicle.tank = this.tank;
+    b.x = -forwardX * direction * radius;
+    b.z = -forwardZ * direction * radius;
+    b.yaw = yaw;
+    b.y = g.world.height(b.x, b.z);
+    for (let i = 1; i < vehicle.bodies.length; i++) {
+      const prev = vehicle.bodies[i - 1],
+        trailer = vehicle.bodies[i],
+        rear = i === 1 ? 2.7 : 2.8;
+      trailer.yaw = yaw;
+      trailer.x = prev.x + Math.sin(yaw) * rear;
+      trailer.z = prev.z + Math.cos(yaw) * rear;
+      trailer.y = g.world.height(trailer.x, trailer.z);
+    }
+    this.applyTransforms(vehicle);
+    if (vehicle === this.primary) g.updateCaravanGrid();
+    return vehicle;
+  }
+
   update(dt) {
     const g = this.game,
-      b = this.bodies[0];
+      active = this.active || this.primary,
+      bodies = active.bodies,
+      b = bodies[0];
     this.warnT -= dt;
-    const previous = this.bodies.map((v) => ({ ...v }));
+    const previous = bodies.map((v) => ({ ...v }));
     const throttle = (g.key("KeyW") ? 1 : 0) - (g.key("KeyS") ? 1 : 0),
       steer = (g.key("KeyA") ? 1 : 0) - (g.key("KeyD") ? 1 : 0);
     const braking = g.key("Space");
@@ -196,24 +466,37 @@ export class Vehicle {
     const drag = braking ? 7.5 : throttle ? 0.22 : 1.7;
     this.speed =
       Math.sign(this.speed) * Math.max(0, Math.abs(this.speed) - drag * dt);
-    this.speed = clamp(this.speed, -3, 12);
+    this.speed = clamp(this.speed, -3, active.maxSpeed);
     if (this.tank <= 0) this.speed = lerp(this.speed, 0, Math.min(1, dt * 2));
     const yaw = b.yaw + steer * 0.62 * clamp(this.speed / 4, -1, 1) * dt;
     const x = b.x - Math.sin(yaw) * this.speed * dt,
       z = b.z - Math.cos(yaw) * this.speed * dt;
-    if (this.blocked(x, z, yaw)) {
-      if (Math.abs(this.speed) > 5)
+    if (Math.hypot(x, z) > MAP_R - 7) {
+      this.pendingTransition = {
+        yaw,
+        speed: this.speed,
+        tank: this.tank,
+        vehicleId: active.id,
+        fleetState: this.fleet.map((vehicle) => ({
+          id: vehicle.id,
+          tank: vehicle === active ? this.tank : vehicle.tank,
+          speed: vehicle === active ? this.speed : vehicle.speed,
+        })),
+        driverId: this.escort?.driver?.def.id || null,
+        escortVehicleId: this.escort?.id || null,
+      };
+      this.speed = 0;
+    } else if (
+      this.blocked(x, z, yaw, active.length, active.width, active)
+    ) {
+      if (Math.abs(this.speed) > 5 && active === this.primary)
         g.damageCaravan(
           Math.abs(this.speed) * 1.5,
           new THREE.Vector3(x, b.y, z),
         );
       this.speed = 0;
       if (this.warnT <= 0) {
-        g.toast(
-          Math.max(Math.abs(x), Math.abs(z)) > 50
-            ? "公路通向其他区域，按 Tab 查看迁徙地图"
-            : "前方有障碍，转向或倒车",
-        );
+        g.toast(`${this.blockReason || "前方有障碍"}，转向或倒车`);
         this.warnT = 3;
       }
     } else {
@@ -223,31 +506,38 @@ export class Vehicle {
       this.tank = Math.max(0, this.tank - Math.abs(this.speed) * dt * 0.035);
     }
     b.y = g.world.height(b.x, b.z);
-    // Each trailer follows its own hitch, allowing bends along a driven path.
-    for (let i = 1; i < this.bodies.length; i++) {
-      const prev = this.bodies[i - 1],
-        t = this.bodies[i],
-        rear = i === 1 ? 2.7 : 2.8;
-      const hx = prev.x + Math.sin(prev.yaw) * rear,
-        hz = prev.z + Math.cos(prev.yaw) * rear;
-      const angle = Math.atan2(t.x - hx, t.z - hz),
-        limited = prev.yaw + clamp(wrapPI(angle - prev.yaw), -0.85, 0.85);
-      t.yaw = limited;
-      t.x = hx + Math.sin(limited) * 3.5;
-      t.z = hz + Math.cos(limited) * 3.5;
-      t.y = g.world.height(t.x, t.z);
+
+    if (active === this.primary) {
+      for (let i = 1; i < bodies.length; i++) {
+        const prev = bodies[i - 1],
+          t = bodies[i],
+          rear = i === 1 ? 2.7 : 2.8;
+        const hx = prev.x + Math.sin(prev.yaw) * rear,
+          hz = prev.z + Math.cos(prev.yaw) * rear;
+        const angle = Math.atan2(t.x - hx, t.z - hz),
+          limited = prev.yaw + clamp(wrapPI(angle - prev.yaw), -0.85, 0.85);
+        t.yaw = limited;
+        t.x = hx + Math.sin(limited) * 3.5;
+        t.z = hz + Math.cos(limited) * 3.5;
+        t.y = g.world.height(t.x, t.z);
+      }
+      if (
+        bodies
+          .slice(1)
+          .some((v) => this.blocked(v.x, v.z, v.yaw, 2.2, v.halfWidth, active))
+      ) {
+        bodies.forEach((v, i) => Object.assign(v, previous[i]));
+        this.speed = 0;
+      }
     }
-    if (this.bodies.slice(1).some((v) => this.blocked(v.x, v.z, v.yaw, 2.2))) {
-      this.bodies.forEach((v, i) => Object.assign(v, previous[i]));
-      this.speed = 0;
-    }
-    this.applyTransforms();
+    active.speed = this.speed;
+    active.tank = this.tank;
+    this.applyTransforms(active);
     this.noiseT = (this.noiseT || 0) - dt;
     if (this.noiseT <= 0 && Math.abs(this.speed) > 1) {
       this.noiseT = 1;
       g.ecology.noise(b.x, b.z, Math.min(45, 14 + Math.abs(this.speed) * 2));
     }
-    const root = g.caravan;
     g.player.pos.set(b.x, b.y, b.z);
     g.player.vel.set(
       -Math.sin(b.yaw) * this.speed,
@@ -255,9 +545,11 @@ export class Vehicle {
       -Math.cos(b.yaw) * this.speed,
     );
     g.player.speedNow = Math.abs(this.speed);
+
     const camera = g.camera,
       desired = new THREE.Vector3(),
-      target = new THREE.Vector3();
+      target = new THREE.Vector3(),
+      root = active.root;
     if (g.player.firstPerson) {
       desired
         .set(-0.42, 2.22, -1.22)
@@ -284,8 +576,9 @@ export class Vehicle {
     camera.position.lerp(desired, Math.min(1, dt * 7));
     camera.lookAt(target);
     g.player.camDir.copy(target).sub(camera.position).normalize();
-    root.userData.lantern.getWorldPosition(g.lightAnchors.lantern);
-    if ((this.gridTimer -= dt) <= 0) {
+    if (active === this.primary)
+      root.userData.lantern.getWorldPosition(g.lightAnchors.lantern);
+    if (active === this.primary && (this.gridTimer -= dt) <= 0) {
       g.updateCaravanGrid();
       this.gridTimer = 0.35;
     }
@@ -298,5 +591,74 @@ export class Vehicle {
           g.damageEnemy(e, Math.abs(this.speed) * 35, "ram");
           this.speed *= 0.97;
         }
+    this.updateFollowers(dt);
+  }
+
+  updateFollowers(dt) {
+    if (!this.followMode || !this.escort?.driver || this.escort === this.active)
+      return;
+    const g = this.game,
+      v = this.escort,
+      b = v.bodies[0],
+      lead = g.driving ? this.active.bodies[0] : g.player.pos,
+      yaw = g.driving ? lead.yaw : g.player.yaw,
+      leadSpeed = g.driving ? Math.abs(this.speed) : g.player.speedNow,
+      lane = v.id === "rescue-van" ? 2.9 : -2.9,
+      distanceBehind = g.driving && this.active === this.primary ? 23 : 9;
+    const ahead = -(b.x-lead.x)*Math.sin(yaw)-(b.z-lead.z)*Math.cos(yaw);
+    if (!v.yieldPoint && g.driving && ahead > 0 && Math.hypot(b.x-lead.x,b.z-lead.z)<15)
+      v.yieldPoint = {
+        x:lead.x-Math.sin(yaw)*19+Math.cos(yaw)*7,
+        z:lead.z-Math.cos(yaw)*19-Math.sin(yaw)*7,
+      };
+    if (v.yieldPoint && Math.hypot(b.x-v.yieldPoint.x,b.z-v.yieldPoint.z)<3)
+      v.yieldPoint = null;
+    const tx = v.yieldPoint?.x ?? lead.x + Math.cos(yaw) * lane + Math.sin(yaw) * distanceBehind,
+      tz = v.yieldPoint?.z ?? lead.z - Math.sin(yaw) * lane + Math.cos(yaw) * distanceBehind,
+      dx = tx - b.x,
+      dz = tz - b.z,
+      d = Math.hypot(dx, dz);
+    if (d < 0.35) return;
+
+    const desiredYaw = Math.atan2(-dx, -dz),
+      turn = wrapPI(desiredYaw - b.yaw);
+    b.yaw += clamp(turn, -1.15 * dt, 1.15 * dt);
+    const targetSpeed =
+      d < 6 && leadSpeed < 0.5
+        ? 0
+        : clamp(Math.max(leadSpeed * 0.9, (d - 5) * 1.35), 0, v.maxSpeed);
+    v.speed = lerp(v.speed, targetSpeed, Math.min(1, dt * 1.7));
+    if (v.tank <= 0) v.speed = lerp(v.speed, 0, Math.min(1, dt * 2));
+    const x = b.x - Math.sin(b.yaw) * v.speed * dt,
+      z = b.z - Math.cos(b.yaw) * v.speed * dt;
+    if (
+      v.tank > 0 &&
+      Math.hypot(x, z) < MAP_R - 8 &&
+      !this.blocked(x, z, b.yaw, v.length, v.width, v)
+    ) {
+      b.x = x;
+      b.z = z;
+      b.y = g.world.height(x, z);
+      v.tank = Math.max(0, v.tank - v.speed * dt * 0.018);
+      this.applyTransforms(v);
+      if (Math.abs(v.speed) > 1 && this.noiseT <= 0) {
+        this.noiseT = 0.7;
+        g.ecology.noise(b.x, b.z, Math.min(28, 12 + v.speed));
+      }
+    } else {
+      v.speed = 0;
+      // A convoy driver must be able to back out of a blocked approach.
+      // Test the complete vehicle footprint; never teleport through obstacles.
+      const reverseYaw = b.yaw - clamp(turn, -0.9 * dt, 0.9 * dt);
+      const reverseX = b.x + Math.sin(reverseYaw) * 2.2 * dt;
+      const reverseZ = b.z + Math.cos(reverseYaw) * 2.2 * dt;
+      if (v.tank > 0 && !this.blocked(reverseX, reverseZ, reverseYaw, v.length, v.width, v)) {
+        b.x = reverseX; b.z = reverseZ; b.yaw = reverseYaw;
+        b.y = g.world.height(b.x,b.z);
+        v.tank = Math.max(0,v.tank-0.04*dt);
+        this.applyTransforms(v);
+      }
+    }
+    this.noiseT = Math.max(0, (this.noiseT || 0) - dt);
   }
 }

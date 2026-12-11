@@ -94,7 +94,7 @@ export async function runRegression(app, onCheck = () => {}) {
     );
     check(
       "independent trailer hulls",
-      g.world.vehicleBodies.length === 3 &&
+      g.world.vehicleBodies.length === 5 &&
         g.caravan.userData.vehicles.length === 3,
     );
     g.setKey("Space", true);
@@ -666,6 +666,8 @@ export async function runRegression(app, onCheck = () => {}) {
     for (let day = 1; day <= 5; day++) {
       g.day = day;
       g.startNight();
+      // Compress only this disposable rollover fixture, not production clocks.
+      g.phaseDur = g.timeLeft = 30;
       for (let i = 0; i < 2400 && g.phase === "night"; i++) {
         g.caravanHp = g.caravanMax;
         g.player.hp = g.player.maxHp;

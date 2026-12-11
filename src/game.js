@@ -229,6 +229,8 @@ export class Game {
   startRun(charId = this.charId) {
     SFX.cancelReloadSounds();
     this.regions = {};
+    this.destination = null;
+    this.crewOrder = "camp";
     this._newRun = true;
     // 每局重建玩家，避免上一局的倒地、弹药和动画状态流入新局。
     this.scene.remove(this.player.model);
@@ -266,6 +268,7 @@ export class Game {
     this._restoringRegion = saved;
     this.driving = false;
     const S = this.scene;
+    this.vehicle?.dispose?.();
     if (this.world) this.world.dispose();
     if (this.caravan) {
       S.remove(this.caravan);
@@ -589,8 +592,8 @@ export class Game {
   startDay(short = false) {
     this.phase = "day";
     this.phaseDur = this.timeLeft = short
-      ? 45
-      : 75 + (this.survivors.has("guide") ? 20 : 0);
+      ? 1800
+      : 3600 + (this.survivors.has("guide") ? 20 : 0);
     this.dayShort = short;
     this.ui.banner(`第 ${this.day} 天 · ${this.world.cfg.name}`, "");
     this.ui.sub(
@@ -615,7 +618,7 @@ export class Game {
   }
   startDusk() {
     this.phase = "dusk";
-    this.phaseDur = this.timeLeft = 8;
+    this.phaseDur = this.timeLeft = 300;
     this.ui.banner("夜幕降临", "danger");
     this.ui.sub("他们来了。守住车队，直到天亮");
     SFX.sfxWave(true);
@@ -624,7 +627,7 @@ export class Game {
   }
   startNight() {
     this.phase = "night";
-    this.phaseDur = this.timeLeft = 115;
+    this.phaseDur = this.timeLeft = 1800;
     this.spawnT = 2.5;
     this.surges = [false, false];
     this.surgeWarn = null;
@@ -668,10 +671,11 @@ export class Game {
     this.saveRun();
     return;
   }
-  travel(type, free = false) {
+  travel(type, free = false, transit = null) {
     if (
       type !== "rest" &&
-      (!STAGE_TYPES[type] || this.res.gas < STAGE_TYPES[type].fuel)
+      (!STAGE_TYPES[type] ||
+        (!transit && this.res.gas < STAGE_TYPES[type].fuel))
     ) {
       this.toast("汽油不足，无法迁徙");
       return false;
@@ -682,43 +686,133 @@ export class Game {
     }
     const phase = this.phase,
       left = this.timeLeft,
-      tank = this.vehicle.tank;
+      tank = this.vehicle.tank,
+      activeVehicleId =
+        transit?.vehicleId || this.vehicle.active?.id || "convoy",
+      fleetState =
+        transit?.fleetState ||
+        this.vehicle.fleet.map((vehicle) => ({
+          id: vehicle.id,
+          tank: vehicle.tank,
+          speed: vehicle.speed,
+        })),
+      escortDriverId =
+        transit?.driverId || this.vehicle.escort?.driver?.def.id || null,
+      escortVehicleId =
+        transit?.escortVehicleId || this.vehicle.escort?.id || null,
+      carried = new Set(
+        this.survivors.list.filter(
+          (s) =>
+            s.region === "convoy" &&
+            ["wagon", "driver"].includes(s.state),
+        ),
+      );
+    const travelBody =
+      this.vehicle.active?.bodies[0] || this.vehicle.bodies[0];
     for (const s of this.survivors.list)
       if (
         s.state !== "lost" &&
         s.region === this.stageType &&
         s.state !== "snatched" &&
+        s.state !== "down" &&
         dist2(
           s.mesh.position.x,
           s.mesh.position.z,
-          this.vehicle.bodies[0].x,
-          this.vehicle.bodies[0].z,
+          travelBody.x,
+          travelBody.z,
         ) < 15
       ) {
         s.region = "convoy";
         s.state = "wagon";
+        carried.add(s);
       }
     if (type === "rest") {
       this.nightMul *= 1.35;
       this.res.scrap += 24;
     } else {
-      this.res.gas -= STAGE_TYPES[type].fuel;
+      if (!transit) this.res.gas -= STAGE_TYPES[type].fuel;
       this.loadStage(type);
     }
-    this.vehicle.tank = tank;
+    if (!transit) this.vehicle.tank = tank;
     if (free) {
       this.phase = phase;
       this.timeLeft = left;
-      const cab = this.vehicle.cab();
-      this.player.teleport(cab.x + 2, cab.z);
-      this.vehicle.board();
-      this.toast("已抵达" + this.world.cfg.name + "，原有据点和物资保留");
+      if (transit) this.vehicle.setRoadEntry(transit);
+      else {
+        this.vehicle.active =
+          this.vehicle.fleet.find((v) => v.id === activeVehicleId) ||
+          this.vehicle.primary;
+        this.vehicle.maxTank = this.vehicle.active.maxTank;
+        this.vehicle.speed = 0;
+        this.vehicle.tank = Math.min(tank, this.vehicle.maxTank);
+      }
+      for (const state of fleetState) {
+        const fleetVehicle = this.vehicle.fleet.find(
+          (v) => v.id === state.id,
+        );
+        if (!fleetVehicle) continue;
+        fleetVehicle.tank = Math.min(
+          state.tank ?? fleetVehicle.tank,
+          fleetVehicle.maxTank,
+        );
+        if (fleetVehicle !== this.vehicle.active)
+          fleetVehicle.speed = state.speed ?? 0;
+      }
+      this.vehicle.tank = this.vehicle.active.tank;
+      const vehicle = this.vehicle.active,
+        body = vehicle.bodies[0];
+      this.player.teleport(
+        body.x + Math.cos(body.yaw) * 2.2,
+        body.z - Math.sin(body.yaw) * 2.2,
+      );
+      this.player.yaw = body.yaw + Math.PI;
+      this.vehicle.board(!!transit);
+      for (const s of carried) {
+        if (s.state === "lost" || s.state === "snatched") continue;
+        s.state = s.driverVehicle ? "driver" : "wagon";
+        s.region = "convoy";
+        s.mesh.visible = false;
+      }
+      if (escortDriverId) {
+        const driver = this.survivors.byId(escortDriverId),
+          escort = this.vehicle.fleet.find(
+            (v) => v.id === escortVehicleId && v !== this.vehicle.active,
+          );
+        if (driver && escort) {
+          this.vehicle.assignEscort(escort, driver);
+          this.vehicle.followMode = true;
+        }
+      }
+      this.toast(
+        transit
+          ? `沿公路驶入${this.world.cfg.name}，车队继续前进`
+          : `已抵达${this.world.cfg.name}，原有据点和物资保留`,
+      );
     } else {
       this.day++;
       this.startDay(type === "rest");
     }
     this.saveRun();
     return true;
+  }
+
+  continueRoad(transit) {
+    const route = [
+      "outskirts",
+      "valley",
+      "river",
+      "harbor",
+      "coast",
+      "forest",
+      "gas",
+      "hospital",
+    ];
+    const index = Math.max(0, route.indexOf(this.stageType)),
+      direction = Math.sign(transit.speed || 1),
+      next = this.destination || route[(index + direction + route.length) % route.length];
+    const arrived = this.travel(next, true, transit);
+    if (arrived && next === this.destination) { this.destination = null; this.saveRun(); }
+    return arrived;
   }
 
   produceBaseSupplies() {
@@ -767,7 +861,7 @@ export class Game {
             (this.regions[type]
               ? ` · 已建 ${this.regions[type].buildings.length} 座设施`
               : " · 未探索"),
-          ok: this.res.gas >= d.fuel,
+          ok: true,
         })),
       upgrades: UPGRADES.map((u) => ({
         ...u,
@@ -793,6 +887,8 @@ export class Game {
       nightMul: s.nightMul,
       stats: s.stats,
     });
+    this.destination = STAGE_TYPES[s.destination] ? s.destination : null;
+    this.crewOrder = s.crewOrder || "camp";
     this.factions.reset(s.factions);
     this.chronicle.reset(s.chronicle);
     for (const actor of this.survivors.list) {
@@ -802,7 +898,7 @@ export class Game {
     this.survivors.list = [];
     this.survivors.poolIndex = s.poolIndex;
     this.survivors.extraIndex = s.extraIndex;
-    for (const actor of s.survivors) {
+    for (const actor of s.survivors || []) {
       const joined = this.survivors.join(actor.def, actor.x, actor.z, false);
       joined.state = actor.state;
       joined.region = actor.region;
@@ -812,17 +908,74 @@ export class Game {
     this.phase = s.phase === "dawn" ? "day" : s.phase;
     this.phaseDur =
       this.phase === "night"
-        ? 115
+        ? 1800
         : this.phase === "dusk"
-          ? 8
-          : 75 + (this.survivors.has("guide") ? 20 : 0);
-    this.timeLeft = s.phase === "dawn" ? 75 : s.timeLeft;
-    this.vehicle.tank = s.tank;
-    if (s.vehicle) {
+          ? 300
+          : 3600 + (this.survivors.has("guide") ? 20 : 0);
+    // Old saves did not record their original duration. Give those journeys
+    // the new full phase rather than restoring an unknowable short timer.
+    this.timeLeft = s.timeScaleVersion === 2 && s.phase !== "dawn"
+      ? Math.max(0, Math.min(this.phaseDur, s.timeLeft))
+      : this.phaseDur;
+    if (s.fleet) {
+      for (const state of s.fleet) {
+        const vehicle = this.vehicle.fleet.find((v) => v.id === state.id);
+        if (!vehicle) continue;
+        vehicle.tank = Math.min(state.tank ?? vehicle.tank, vehicle.maxTank);
+        vehicle.speed = state.speed || 0;
+        if (state.bodies?.length === vehicle.bodies.length)
+          vehicle.bodies.splice(
+            0,
+            vehicle.bodies.length,
+            ...state.bodies.map((body) => ({ ...body })),
+          );
+        this.vehicle.applyTransforms(vehicle);
+      }
+    } else if (s.vehicle) {
       this.vehicle.bodies.splice(0, this.vehicle.bodies.length, ...s.vehicle);
       this.vehicle.applyTransforms();
-      this.updateCaravanGrid();
     }
+    this.vehicle.active =
+      this.vehicle.fleet.find((v) => v.id === s.activeVehicleId) ||
+      this.vehicle.primary;
+    this.vehicle.maxTank = this.vehicle.active.maxTank;
+    this.vehicle.tank = Math.min(
+      s.tank ?? this.vehicle.active.tank,
+      this.vehicle.active.maxTank,
+    );
+    this.vehicle.speed = this.vehicle.active.speed || 0;
+    for (const data of s.survivors || []) {
+      const actor = this.survivors.byId(data.def.id);
+      if (!actor) continue;
+      actor.hp = Math.max(0, Math.min(actor.maxHp, data.hp ?? actor.hp));
+      actor.ammo = data.ammo ?? actor.ammo;
+      actor.reserve = data.reserve ?? actor.reserve;
+      actor.downT = data.downT ?? 0;
+      actor.state = data.state || actor.state;
+      actor.region = data.region || this.stageType;
+      actor.driverVehicle = data.driverVehicle || null;
+      actor.order = data.order || null;
+      actor.mesh.position.set(
+        data.x,
+        this.world.height(data.x, data.z),
+        data.z,
+      );
+      actor.mesh.rotation.z = actor.state === "down" ? Math.PI / 2 : 0;
+      actor.mesh.visible = !["lost", "snatched", "wagon", "driver"].includes(
+        actor.state,
+      );
+    }
+    this.vehicle.escort = null;
+    for (const actor of this.survivors.list) {
+      if (!actor.driverVehicle) continue;
+      const escort = this.vehicle.fleet.find(
+        (v) => v.id === actor.driverVehicle && v !== this.vehicle.active,
+      );
+      if (escort) this.vehicle.assignEscort(escort, actor);
+    }
+    this.vehicle.followMode = !!s.followMode && !!this.vehicle.escort;
+    this.vehicle.refreshBodies();
+    this.updateCaravanGrid();
     this.player.teleport(s.player.x, s.player.z);
     this.player.hp = s.player.hp;
     this.player.ammo = s.player.ammo;
@@ -830,6 +983,8 @@ export class Game {
     this.player.yaw = s.player.yaw;
     this.player.snapCamera();
     if (s.driving) {
+      const b = this.vehicle.active.bodies[0];
+      this.player.teleport(b.x, b.z);
       const c = this.vehicle.cab();
       this.player.teleport(c.x, c.z);
       this.vehicle.board();
@@ -882,7 +1037,15 @@ export class Game {
     }
     if (ph === "night") this.updateSpawns(dt);
     if (this.driving) this.vehicle.update(dt);
-    else this.player.update(dt);
+    else {
+      this.player.update(dt);
+      this.vehicle.updateFollowers(dt);
+    }
+    if (this.vehicle.pendingTransition) {
+      const transit = this.vehicle.pendingTransition;
+      this.vehicle.pendingTransition = null;
+      this.continueRoad(transit);
+    }
     if (this.resting) {
       const p = this.player,
         b = this.resting;
@@ -961,8 +1124,8 @@ export class Game {
     // 常规刷新
     this.spawnT -= dt;
     const interval = Math.max(
-      0.5,
-      lerp(2.4, 0.8, t) / (0.85 + 0.15 * this.nightMul * (1 + 0.1 * (day - 1))),
+      8,
+      lerp(28, 12, t) / (0.85 + 0.15 * this.nightMul * (1 + 0.1 * (day - 1))),
     );
     if (this.spawnT <= 0) {
       this.spawnT = interval;
@@ -1327,6 +1490,13 @@ export class Game {
   // 镜头遮挡判定：车队车身、帐篷
   cameraBlocked(p) {
     const W = this.world;
+    for (const collider of W.colliders)
+      if (Math.hypot(p.x-collider.x,p.z-collider.z)<collider.r+0.3 &&
+          p.y<W.height(p.x,p.z)+3.5) return true;
+    for (const building of this.buildings)
+      if (building.def.block && Math.abs(p.x-building.x)<1.5 &&
+          Math.abs(p.z-building.z)<1.5 &&
+          p.y<W.height(building.x,building.z)+(building.def.h||2)+0.3) return true;
     if (
       W.inCaravan(p.x, p.z, 0.25) &&
       p.y < this.meshY({ x: p.x, z: p.z }) + 3.1
@@ -1554,7 +1724,7 @@ export class Game {
     if (best) {
       this.fx.blood(end, hit.d);
       const dmg = 34 * (hit.head ? 2.4 : 1) * (1 + 0.25 * this.upg.dmg);
-      this.damageEnemy(best, dmg, "hit");
+      this.damageEnemy(best, dmg, "hit", hit.head ? "head" : "body");
       this.ui.hit(hit.head, dmg);
     } else if (bestT < 70) {
       this.combatFX?.impact(end, hit.d, hitWall ? "metal" : "concrete");
@@ -1591,7 +1761,7 @@ export class Game {
     p.reload = 1.5 * (1 - 0.12 * this.upg.reload);
     SFX.sfxReload(p.reload);
   }
-  damageEnemy(e, dmg, kind) {
+  damageEnemy(e, dmg, kind, zone = "body") {
     if (e.dead) return;
     if (
       e.factionId &&
@@ -1601,7 +1771,7 @@ export class Game {
       this.factions.provoke(e.factionId);
     if (kind === "fire" && e.type === "bloom") dmg *= 2.5;
     if (e.tier && kind !== "fire") dmg *= Math.max(0.65, 1 - e.tier * 0.14);
-    e.hp -=
+    const dealt =
       dmg *
       (kind === "hit"
         ? e.lit
@@ -1612,6 +1782,9 @@ export class Game {
             ? 1.5
             : 0.7
           : 1);
+    if (kind === "hit" && zone === "head" && e.d.headshotKill && e.tier === 0)
+      e.hp = 0;
+    else e.hp -= dealt;
     if (
       kind === "hit" &&
       e.rig &&
@@ -1698,6 +1871,12 @@ export class Game {
       if (dist2(pos.x, pos.z, e.mesh.position.x, e.mesh.position.z) < r + 0.4)
         this.damageEnemy(e, 130, "boom");
     }
+    for (const s of this.survivors.list)
+      if (
+        !["lost", "snatched", "wagon", "down"].includes(s.state) &&
+        dist2(pos.x, pos.z, s.mesh.position.x, s.mesh.position.z) < r + 0.4
+      )
+        this.survivors.damage(s, dmgPlayer * 1.4, null);
     for (const b of [...this.buildings])
       if (dist2(pos.x, pos.z, b.x, b.z) < r + 0.8)
         this.damageBuilding(b, dmgBuild);
@@ -1994,6 +2173,20 @@ export class Game {
       return { kind: "drive-exit", label: "停车下车 · R 加油 · Tab 迁徙地图" };
     const P = this.player;
     if (P.dead) return null;
+    const downed = this.survivors.list
+      .filter(
+        (s) =>
+          s.state === "down" &&
+          (!s.region || s.region === "convoy" || s.region === this.stageType) &&
+          dist2(s.mesh.position.x, s.mesh.position.z, P.pos.x, P.pos.z) < 2.8,
+      )
+      .sort(
+        (a, b) =>
+          dist2(a.mesh.position.x, a.mesh.position.z, P.pos.x, P.pos.z) -
+          dist2(b.mesh.position.x, b.mesh.position.z, P.pos.x, P.pos.z),
+      )[0];
+    if (downed)
+      return { kind: "revive", survivor: downed, label: `救起 ${downed.def.name} · 按 E` };
     if (this.chronicle.nearby())
       return { kind: "evidence", label: "读取现场记录 · 收入潮痕档案" };
     const actor = this.factions.nearby();
@@ -2025,8 +2218,12 @@ export class Game {
                   ? `提取饮水 · 已存 ${station.stock?.water || 0} / 12`
                   : "在此休息恢复",
       };
-    if (this.vehicle?.near() && !this.key("ShiftLeft"))
-      return { kind: "drive-enter", label: "驾驶车队 · 按住 Shift + E 抢修" };
+    const nearbyVehicle = this.vehicle?.nearVehicle();
+    if (nearbyVehicle && !this.key("ShiftLeft"))
+      return {
+        kind: "drive-enter",
+        label: `驾驶${nearbyVehicle.label} · 按住 Shift + E 抢修`,
+      };
     for (const r of this.rescues)
       if (!r.rescued && dist2(r.x, r.z, P.pos.x, P.pos.z) < 2.8)
         return {
@@ -2066,6 +2263,10 @@ export class Game {
     if (this.interactCd > 0) return;
     const it = this.getInteract();
     if (!it) return;
+    if (it.kind === "revive") {
+      this.survivors.revive(it.survivor);
+      return;
+    }
     if (it.kind === "harvest") {
       const key = it.b.type === "farm" ? "food" : "water",
         amount = it.b.stock?.[key] || 0;
